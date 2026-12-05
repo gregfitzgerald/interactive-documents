@@ -1,0 +1,22 @@
+node_modules/
+.env
+
+# Runtime data: database, uploaded PDFs, generated JWT secret
+data/
+server/uploads/
+*.db
+
+# OS and editor noise
+.DS_Store
+Thumbs.db
+~$*
+
+# Local-only material (personal notes, reference library, agent working files)
+meta/
+sample-articles/
+*.bib
+tasks/
+.sessions/
+.night-shift/
+.claude/
+CLAUDE-HANDOFF.md

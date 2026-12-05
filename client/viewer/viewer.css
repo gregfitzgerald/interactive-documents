@@ -1,0 +1,149 @@
+/* Student viewer. Shared tokens and components live in /shared/base.css. */
+
+/* ─── Full-screen states: loading, error, start ───────────────────────────── */
+.center-screen {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+  padding: 1.5rem;
+  color: var(--ink-soft);
+}
+
+.notice-card {
+  width: 100%;
+  max-width: 460px;
+  padding: 2rem;
+  color: var(--ink);
+}
+.notice-card h1 { font-size: 1.45rem; margin-bottom: .5rem; overflow-wrap: anywhere; }
+.notice-card p  { color: var(--ink-soft); }
+
+.eyebrow {
+  margin-bottom: .4rem;
+  font-size: .75rem;
+  font-weight: 700;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--accent) !important;
+}
+.start-summary { font-weight: 600; }
+.start-how     { margin: 1rem 0 1.5rem; font-size: .92rem; }
+
+/* ─── Header ──────────────────────────────────────────────────────────────── */
+.viewer-header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: .75rem 1.5rem;
+  background: var(--ink);
+  color: #fff;
+}
+
+.doc-title {
+  min-width: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.progress { flex-shrink: 0; display: flex; flex-direction: column; align-items: flex-end; gap: .3rem; }
+.progress-text { font-size: .78rem; color: #c6cbe0; white-space: nowrap; }
+.progress-track { width: 180px; height: 6px; border-radius: 99px; background: rgba(255, 255, 255, .18); overflow: hidden; }
+.progress-fill { height: 100%; width: 0; border-radius: 99px; background: #8fa0ff; transition: width .3s ease; }
+
+/* ─── Reader ──────────────────────────────────────────────────────────────── */
+.reader {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 1.25rem 1.5rem 4rem;
+}
+
+.page-nav-bottom { margin-top: 1.5rem; margin-bottom: 0; }
+
+/* ─── Questions ───────────────────────────────────────────────────────────── */
+.questions { display: flex; flex-direction: column; gap: 1rem; margin-top: 1.25rem; }
+.questions:empty { display: none; }
+
+.q-card { padding: 1.25rem 1.5rem; border-left: 4px solid var(--accent); }
+
+.q-head { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: .75rem; }
+.q-text { font-size: 1.08rem; font-weight: 600; margin-bottom: 1rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.options { display: flex; flex-direction: column; gap: .5rem; }
+.option {
+  display: flex;
+  align-items: flex-start;
+  gap: .7rem;
+  padding: .7rem .9rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background .12s, border-color .12s;
+}
+.option:hover { background: var(--line-soft); }
+.option:has(input:checked:enabled) { border-color: var(--accent); background: var(--accent-tint); }
+.option:has(input:disabled) { cursor: default; }
+.option:has(input:disabled):hover { background: transparent; }
+.option input { margin-top: .28rem; accent-color: var(--accent); flex-shrink: 0; }
+.option-text { flex: 1; overflow-wrap: anywhere; }
+.option-mark { flex-shrink: 0; font-size: .75rem; font-weight: 700; }
+
+.option.is-correct, .option.is-correct:hover { border-color: var(--good); background: var(--good-tint); }
+.option.is-correct .option-mark { color: var(--good); }
+.option.is-wrong, .option.is-wrong:hover { border-color: var(--bad); background: var(--bad-tint); }
+.option.is-wrong .option-mark { color: var(--bad); }
+
+.q-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; margin-top: 1rem; }
+.q-error { color: var(--bad); font-size: .88rem; }
+
+.q-given {
+  margin-top: .3rem;
+  padding: .7rem .9rem;
+  border-radius: var(--radius-sm);
+  background: var(--line-soft);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.q-feedback { margin-top: 1rem; font-weight: 600; }
+.q-feedback.good { color: var(--good); }
+.q-feedback.bad  { color: var(--bad); }
+.q-feedback.neutral { color: var(--ink-soft); }
+.q-feedback .field-label { margin-top: .75rem; }
+.q-feedback .q-given { font-weight: 400; color: var(--ink); }
+
+/* ─── Gate hint and completion ────────────────────────────────────────────── */
+.gate-hint {
+  margin-top: 1rem;
+  padding: .7rem 1rem;
+  border-radius: var(--radius-sm);
+  background: var(--warn-tint);
+  color: var(--warn);
+  font-size: .92rem;
+  font-weight: 600;
+  text-align: center;
+}
+
+.complete { margin-top: 1.25rem; padding: 1.5rem; border-left: 4px solid var(--good); }
+.complete h2 { font-size: 1.2rem; margin-bottom: .4rem; color: var(--good); }
+.complete p  { color: var(--ink-soft); }
+
+/* ─── Small screens ───────────────────────────────────────────────────────── */
+@media (max-width: 640px) {
+  .viewer-header { flex-direction: column; align-items: stretch; gap: .45rem; padding: .65rem 1rem; }
+  .progress { flex-direction: row; align-items: center; justify-content: space-between; gap: .75rem; }
+  .progress-track { flex: 1; width: auto; }
+  .reader { padding: 1rem .75rem 3rem; }
+  .q-card { padding: 1rem; }
+  .notice-card { padding: 1.5rem; }
+}

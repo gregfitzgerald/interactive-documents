@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex" />
+  <title>Interactive Documents</title>
+  <link rel="stylesheet" href="/shared/base.css" />
+  <link rel="stylesheet" href="/viewer/viewer.css" />
+</head>
+<body>
+
+  <!-- Loading -->
+  <div id="loading" class="center-screen">
+    <div class="spinner"></div>
+    <p>Loading document...</p>
+  </div>
+
+  <!-- Error -->
+  <div id="error-screen" class="center-screen hidden">
+    <div class="card notice-card">
+      <h1>This document is unavailable</h1>
+      <p id="error-msg"></p>
+    </div>
+  </div>
+
+  <!-- Start -->
+  <div id="start-screen" class="center-screen hidden">
+    <form id="start-form" class="card notice-card">
+      <p class="eyebrow">Interactive reading</p>
+      <h1 id="start-title"></h1>
+      <p id="start-summary" class="start-summary"></p>
+      <p class="start-how">Read each page, then answer the questions under it. Required questions unlock the next page. Answers are final once submitted.</p>
+      <div class="field">
+        <label for="student-name">Your name <span class="hint">(optional)</span></label>
+        <input type="text" id="student-name" maxlength="80" autocomplete="name" placeholder="So your instructor can tell who you are" />
+      </div>
+      <div id="start-error" class="form-error hidden"></div>
+      <button type="submit" id="start-btn" class="btn btn-primary btn-full">Start reading</button>
+    </form>
+  </div>
+
+  <!-- Reader -->
+  <div id="app" class="hidden">
+    <header class="viewer-header">
+      <h1 id="doc-title" class="doc-title"></h1>
+      <div class="progress">
+        <span id="progress-text" class="progress-text"></span>
+        <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-labelledby="progress-text">
+          <div id="progress-bar" class="progress-fill"></div>
+        </div>
+      </div>
+    </header>
+
+    <main class="reader">
+      <nav class="page-nav" aria-label="Pages">
+        <button id="btn-prev" class="btn" disabled>Previous</button>
+        <span id="page-indicator" class="page-indicator" aria-live="polite"></span>
+        <button id="btn-next" class="btn btn-primary" disabled>Next page</button>
+      </nav>
+
+      <div class="page-frame">
+        <canvas id="pdf-canvas"></canvas>
+      </div>
+
+      <section id="questions" class="questions" aria-live="polite"></section>
+
+      <div id="gate-hint" class="gate-hint hidden"></div>
+
+      <section id="complete" class="card complete hidden">
+        <h2>You have finished this document</h2>
+        <p id="complete-summary"></p>
+      </section>
+
+      <nav class="page-nav page-nav-bottom" aria-label="Pages">
+        <button id="btn-prev-bottom" class="btn" disabled>Previous</button>
+        <button id="btn-next-bottom" class="btn btn-primary" disabled>Next page</button>
+      </nav>
+    </main>
+  </div>
+
+  <script type="module" src="/viewer/viewer.js"></script>
+</body>
+</html>

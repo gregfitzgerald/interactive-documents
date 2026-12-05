@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Interactive Documents</title>
+  <link rel="stylesheet" href="/shared/base.css" />
+  <link rel="stylesheet" href="/editor/editor.css" />
+</head>
+<body>
+
+  <!-- ─── Sign in / register ──────────────────────────────────────────────── -->
+  <div id="view-auth" class="auth-screen hidden">
+    <div class="card auth-card">
+      <h1 class="auth-title">Interactive Documents</h1>
+      <p class="auth-subtitle">Turn any PDF into a guided reading with questions students answer as they go.</p>
+
+      <div class="tab-bar" role="tablist">
+        <button class="tab-btn active" data-tab="login" role="tab" aria-selected="true">Sign in</button>
+        <button class="tab-btn" data-tab="register" role="tab" aria-selected="false">Create account</button>
+      </div>
+
+      <form id="form-login">
+        <div class="field">
+          <label for="login-email">Email</label>
+          <input type="email" id="login-email" autocomplete="email" required />
+        </div>
+        <div class="field">
+          <label for="login-password">Password</label>
+          <input type="password" id="login-password" autocomplete="current-password" required />
+        </div>
+        <div id="login-error" class="form-error hidden" role="alert"></div>
+        <button type="submit" class="btn btn-primary btn-full">Sign in</button>
+      </form>
+
+      <form id="form-register" class="hidden">
+        <div class="field">
+          <label for="reg-email">Email</label>
+          <input type="email" id="reg-email" autocomplete="email" required />
+        </div>
+        <div class="field">
+          <label for="reg-password">Password <span class="hint">(at least 8 characters)</span></label>
+          <input type="password" id="reg-password" autocomplete="new-password" required minlength="8" />
+        </div>
+        <div id="reg-error" class="form-error hidden" role="alert"></div>
+        <button type="submit" class="btn btn-primary btn-full">Create account</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ─── Signed-in app ───────────────────────────────────────────────────── -->
+  <div id="view-app" class="hidden">
+    <nav class="top-nav">
+      <a class="nav-brand" href="#/">Interactive Documents</a>
+      <div class="nav-right">
+        <span id="nav-email" class="nav-email"></span>
+        <button id="btn-logout" class="btn btn-sm">Sign out</button>
+      </div>
+    </nav>
+
+    <!-- Document list -->
+    <main id="view-docs" class="app-view hidden">
+      <div class="page-header">
+        <h2>Your documents</h2>
+        <button id="btn-show-upload" class="btn btn-primary">Upload a PDF</button>
+      </div>
+
+      <form id="form-upload" class="card panel hidden">
+        <h3>Upload a PDF</h3>
+        <div class="field">
+          <label for="upload-file">PDF file <span class="hint">(up to 50 MB)</span></label>
+          <input type="file" id="upload-file" accept=".pdf,application/pdf" required />
+        </div>
+        <div class="field">
+          <label for="upload-title">Title <span class="hint">(students see this)</span></label>
+          <input type="text" id="upload-title" maxlength="200" required />
+        </div>
+        <div id="upload-error" class="form-error hidden" role="alert"></div>
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary" id="btn-upload-submit">Upload</button>
+          <button type="button" class="btn" id="btn-upload-cancel">Cancel</button>
+        </div>
+      </form>
+
+      <div id="doc-list" class="doc-list"></div>
+    </main>
+
+    <!-- Document editor -->
+    <main id="view-editor" class="app-view hidden">
+      <div class="page-header">
+        <div class="title-group">
+          <a class="back-link" href="#/">All documents</a>
+          <div class="title-row">
+            <h2 id="editor-doc-title"></h2>
+            <button id="btn-rename" class="btn btn-sm">Rename</button>
+          </div>
+        </div>
+        <div class="header-actions">
+          <a id="link-preview" class="btn" target="_blank" rel="noopener">Preview as student</a>
+          <a id="link-analytics" class="btn">Analytics</a>
+          <button id="btn-share" class="btn btn-primary" aria-expanded="false">Share</button>
+        </div>
+      </div>
+
+      <div id="share-panel" class="card panel hidden">
+        <h3>Share with students</h3>
+        <p class="panel-note">Anyone with this link can read the document and answer its questions. No account is needed.</p>
+        <div class="share-row">
+          <input type="text" id="share-url" readonly aria-label="Share link" />
+          <button id="btn-copy-share" class="btn btn-primary">Copy link</button>
+          <button id="btn-new-share" class="btn">Replace link</button>
+        </div>
+      </div>
+
+      <div class="editor-layout">
+        <section class="pdf-col">
+          <nav class="page-nav" aria-label="Pages">
+            <button id="btn-prev" class="btn" disabled>Previous</button>
+            <span id="page-indicator" class="page-indicator"></span>
+            <button id="btn-next" class="btn" disabled>Next</button>
+          </nav>
+          <div class="page-frame">
+            <canvas id="editor-canvas"></canvas>
+          </div>
+        </section>
+
+        <aside class="side-col">
+          <section class="card side-card">
+            <div class="side-head">
+              <h3 id="page-questions-title"></h3>
+              <button id="btn-add-question" class="btn btn-primary btn-sm">Add question</button>
+            </div>
+            <p class="side-note">Students see these under the page. Required questions hold the next page until answered.</p>
+            <div id="page-questions" class="question-list"></div>
+          </section>
+
+          <section class="card side-card">
+            <div class="side-head">
+              <h3 id="outline-title">All questions</h3>
+            </div>
+            <div id="outline" class="outline"></div>
+          </section>
+        </aside>
+      </div>
+    </main>
+
+    <!-- Analytics -->
+    <main id="view-analytics" class="app-view hidden">
+      <div class="page-header">
+        <div class="title-group">
+          <a id="link-back-editor" class="back-link">Back to editor</a>
+          <div class="title-row">
+            <h2 id="analytics-doc-title"></h2>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button id="btn-refresh-analytics" class="btn">Refresh</button>
+        </div>
+      </div>
+      <div id="analytics-body"></div>
+    </main>
+  </div>
+
+  <!-- ─── Question dialog ─────────────────────────────────────────────────── -->
+  <div id="question-modal" class="modal-overlay hidden">
+    <form id="form-question" class="modal" role="dialog" aria-modal="true" aria-labelledby="question-modal-title" novalidate>
+      <div class="modal-header">
+        <h3 id="question-modal-title">Add question</h3>
+        <button type="button" class="modal-close" data-close aria-label="Close">&times;</button>
+      </div>
+
+      <div id="q-warning" class="form-warning hidden"></div>
+
+      <div class="field-pair">
+        <div class="field">
+          <label for="q-type">Type</label>
+          <select id="q-type">
+            <option value="multiple_choice">Multiple choice</option>
+            <option value="open_text">Open response</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="q-page">Page</label>
+          <input type="number" id="q-page" min="1" required />
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="q-text">Question</label>
+        <textarea id="q-text" rows="3" maxlength="2000" required></textarea>
+      </div>
+
+      <div id="mc-section" class="field">
+        <span class="field-label">Choices <span class="hint">(select the correct one)</span></span>
+        <div id="options-list" class="options-list"></div>
+        <div><button type="button" id="btn-add-option" class="btn btn-sm">Add choice</button></div>
+      </div>
+
+      <div id="open-section" class="field hidden">
+        <label for="q-model">Sample answer <span class="hint">(optional; shown to students after they submit)</span></label>
+        <textarea id="q-model" rows="3" maxlength="2000"></textarea>
+      </div>
+
+      <label class="check-row">
+        <input type="checkbox" id="q-required" checked />
+        <span>Required <span class="hint">-- students must answer before the next page opens</span></span>
+      </label>
+
+      <div id="q-error" class="form-error hidden" role="alert"></div>
+
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary" id="btn-q-save">Save question</button>
+        <button type="button" class="btn" data-close>Cancel</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- ─── Confirm / prompt dialog ─────────────────────────────────────────── -->
+  <div id="dialog-modal" class="modal-overlay hidden">
+    <form id="dialog-form" class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
+      <h3 id="dialog-title"></h3>
+      <p id="dialog-message" class="dialog-message"></p>
+      <div id="dialog-field" class="field hidden">
+        <label id="dialog-input-label" for="dialog-input"></label>
+        <input type="text" id="dialog-input" maxlength="200" />
+      </div>
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary" id="dialog-confirm"></button>
+        <button type="button" class="btn" id="dialog-cancel">Cancel</button>
+      </div>
+    </form>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <script type="module" src="/editor/editor.js"></script>
+</body>
+</html>
