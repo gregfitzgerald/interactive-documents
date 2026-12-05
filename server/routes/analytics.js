@@ -1,5 +1,6 @@
 /**
- * GET /api/documents/:id/analytics (educator only)
+ * GET /api/documents/:id/analytics             (educator only)
+ * GET /api/documents/:id/analytics/export.csv  the per-student table as a spreadsheet
  *
  * Returns document-level totals, per-question statistics, and one row per
  * student session.
@@ -10,20 +11,55 @@ const db = require('../db');
 const { requireAuth } = require('../auth');
 const { isoTime, parseCorrectAnswer, parseAnswer } = require('../serialize');
 const { layoutsFor, inReadingOrder } = require('../layout');
+const { scoreFor } = require('../score');
 
 const router = express.Router({ mergeParams: true });
 
 const pct = (part, whole) => (whole > 0 ? Math.round((part / whole) * 1000) / 10 : 0);
 
-router.get('/', requireAuth, (req, res, next) => analytics(req, res).catch(next));
-
-async function analytics(req, res) {
+function loadOwnedDocument(req, res, next) {
   const docId = Number(req.params.id);
   if (!Number.isInteger(docId)) return res.status(400).json({ error: 'Invalid document id' });
 
   const doc = db.prepare('SELECT id, title, filename, columns FROM documents WHERE id = ? AND educator_id = ?')
     .get(docId, req.educator.id);
   if (!doc) return res.status(404).json({ error: 'Document not found' });
+  req.doc = doc;
+  next();
+}
+
+router.get('/', requireAuth, loadOwnedDocument, (req, res, next) => {
+  buildAnalytics(req.doc).then(data => res.json(data), next);
+});
+
+// One row per student, one column per question. Multiple-choice cells hold the chosen option's text.
+router.get('/export.csv', requireAuth, loadOwnedDocument, (req, res, next) => {
+  buildAnalytics(req.doc).then((data) => {
+    // Quote every cell, and keep a spreadsheet from running a cell that starts like a formula.
+    const cell = (value) => {
+      let text = value === null || value === undefined ? '' : String(value);
+      if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+      return `"${text.replace(/"/g, '""')}"`;
+    };
+    const header = ['Student', 'Started', 'Last active', 'Completed', 'Points', 'Multiple choice correct', 'Multiple choice answered',
+      ...data.questions.map((q, i) => `Q${i + 1} (p. ${q.page_number}): ${q.question_text}`)];
+    const rows = data.students.map(s => [
+      s.label, s.started_at, s.last_active, s.completed ? 'yes' : 'no', s.points, s.mc_correct, s.mc_answered,
+      ...data.questions.map((q) => {
+        const given = s.answers[q.question_id];
+        if (!given) return '';
+        return q.question_type === 'multiple_choice' ? q.answer_distribution[given.answer]?.label ?? '' : given.answer;
+      }),
+    ]);
+    const csv = [header, ...rows].map(row => row.map(cell).join(',')).join('\r\n') + '\r\n';
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="results.csv"');
+    res.send('\uFEFF' + csv); // the byte order mark makes Excel read it as UTF-8
+  }, next);
+});
+
+async function buildAnalytics(doc) {
+  const docId = doc.id;
 
   // Same order the students meet them in.
   const questions = inReadingOrder(db.prepare(
@@ -35,7 +71,7 @@ async function analytics(req, res) {
   ).all(docId);
 
   const responses = db.prepare(
-    `SELECT r.session_id, r.question_id, r.answer, r.is_correct, r.submitted_at
+    `SELECT r.session_id, r.question_id, r.answer, r.is_correct, r.submitted_at, r.check_status, r.check_note
      FROM responses r
      JOIN student_sessions s ON s.id = r.session_id
      WHERE s.document_id = ?
@@ -78,9 +114,11 @@ async function analytics(req, res) {
         : mine.length > 0 && mine.length === questions.length,
       mc_answered: mc.length,
       mc_correct: mc.filter(r => r.is_correct === 1).length,
+      points: scoreFor(s).points,
       answers: Object.fromEntries(mine.map(r => [r.question_id, {
         answer: parseAnswer(questionById.get(r.question_id).question_type, r.answer),
         is_correct: r.is_correct === null ? null : r.is_correct === 1,
+        ...(r.check_status && { check_status: r.check_status, check_note: r.check_note }),
       }])),
     };
   });
@@ -126,18 +164,20 @@ async function analytics(req, res) {
     return {
       ...base,
       model_answer: q.correct_answer,
+      ai_check: q.ai_check === 1,
       answers: mine.map(r => ({
         session_id: r.session_id,
         student: labelBySession.get(r.session_id),
         answer: r.answer,
         submitted_at: isoTime(r.submitted_at),
+        ...(r.check_status && { check_status: r.check_status, check_note: r.check_note }),
       })),
     };
   });
 
   const completed = students.filter(s => s.completed).length;
 
-  res.json({
+  return {
     document_id: docId,
     document_title: doc.title,
     total_sessions: sessions.length,
@@ -147,7 +187,8 @@ async function analytics(req, res) {
     required_questions: requiredIds.length,
     questions: questionStats,
     students,
-  });
+  };
 }
 
 module.exports = router;
+module.exports.buildAnalytics = buildAnalytics;

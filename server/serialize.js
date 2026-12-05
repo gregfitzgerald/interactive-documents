@@ -15,6 +15,8 @@ function serializeDocument(doc) {
     title: doc.title,
     share_token: doc.share_token,
     columns: doc.columns,
+    tutor: Boolean(doc.tutor),
+    leaderboard: Boolean(doc.leaderboard),
     created_at: isoTime(doc.created_at),
     ...(doc.question_count !== undefined && { question_count: doc.question_count }),
     ...(doc.session_count !== undefined && { session_count: doc.session_count }),
@@ -42,6 +44,7 @@ function serializeQuestion(q) {
     options: q.options ? JSON.parse(q.options) : null,
     correct_answer: parseCorrectAnswer(q),
     is_required: Boolean(q.is_required),
+    ai_check: Boolean(q.ai_check),
     anchor: q.anchor ? JSON.parse(q.anchor) : null,
     // Set by layout.inReadingOrder: which column an anchored question sits in.
     ...(q.zone && { zone: q.zone }),
@@ -60,7 +63,25 @@ function parseAnswer(question_type, answer) {
   return question_type === 'multiple_choice' ? parseInt(answer, 10) : answer;
 }
 
+/**
+ * What a student gets back for a question they have answered. The answer key
+ * is only ever revealed here, after the answer is recorded -- and, when the
+ * tutor is still checking their understanding, after that is settled.
+ */
+function answerFeedback(question, response) {
+  const pending = response.check_status === 'pending';
+  return {
+    question_id: question.id,
+    answer: parseAnswer(question.question_type, response.answer),
+    is_correct: response.is_correct === null ? null : response.is_correct === 1,
+    correct_answer: pending ? null : parseCorrectAnswer(question),
+    check_status: response.check_status || null,
+    submitted_at: isoTime(response.submitted_at),
+  };
+}
+
 module.exports = {
+  answerFeedback,
   isoTime,
   serializeDocument,
   serializeQuestion,

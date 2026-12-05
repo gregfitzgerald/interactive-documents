@@ -9,6 +9,7 @@ const { requireAuth } = require('../auth');
 const { serializeDocument, serializeQuestion, serializeStudentQuestion } = require('../serialize');
 const { getPages } = require('../pdftext');
 const { layoutsFor, inReadingOrder } = require('../layout');
+const ai = require('../ai');
 
 const router = express.Router();
 
@@ -142,7 +143,12 @@ router.get('/share/:token', loadSharedDocument, wrap(async (req, res) => {
   const layouts = await layoutsFor(req.doc);
 
   res.json({
-    document: { title: req.doc.title, share_token: req.doc.share_token },
+    document: {
+      title: req.doc.title,
+      share_token: req.doc.share_token,
+      tutor: Boolean(req.doc.tutor) && ai.enabled(),
+      leaderboard: Boolean(req.doc.leaderboard),
+    },
     questions: inReadingOrder(questions, layouts).map(serializeStudentQuestion),
     layouts: Object.fromEntries(layouts),
   });
@@ -196,11 +202,20 @@ router.get('/:id/text', requireAuth, loadOwnedDocument, async (req, res, next) =
   }
 });
 
-// Body: title and/or columns ('auto', 'one', 'two').
+// Body: any of title, columns ('auto', 'one', 'two'), tutor, leaderboard.
 router.put('/:id', requireAuth, loadOwnedDocument, (req, res) => {
-  let { title, columns } = req.doc;
+  let { title, columns, tutor, leaderboard } = req.doc;
+  const settings = ['columns', 'tutor', 'leaderboard'].some(key => req.body[key] !== undefined);
 
-  if (req.body.title !== undefined || req.body.columns === undefined) {
+  for (const key of ['tutor', 'leaderboard']) {
+    if (req.body[key] !== undefined && typeof req.body[key] !== 'boolean') {
+      return res.status(400).json({ error: `${key} must be true or false` });
+    }
+  }
+  if (req.body.tutor !== undefined) tutor = req.body.tutor ? 1 : 0;
+  if (req.body.leaderboard !== undefined) leaderboard = req.body.leaderboard ? 1 : 0;
+
+  if (req.body.title !== undefined || !settings) {
     const checked = validateTitle(req.body.title);
     if (checked.error) return res.status(400).json({ error: checked.error });
     title = checked.title;
@@ -212,8 +227,9 @@ router.put('/:id', requireAuth, loadOwnedDocument, (req, res) => {
     columns = req.body.columns;
   }
 
-  db.prepare('UPDATE documents SET title = ?, columns = ? WHERE id = ?').run(title, columns, req.doc.id);
-  res.json(serializeDocument({ ...req.doc, title, columns }));
+  db.prepare('UPDATE documents SET title = ?, columns = ?, tutor = ?, leaderboard = ? WHERE id = ?')
+    .run(title, columns, tutor, leaderboard, req.doc.id);
+  res.json(serializeDocument({ ...req.doc, title, columns, tutor, leaderboard }));
 });
 
 router.delete('/:id', requireAuth, loadOwnedDocument, (req, res) => {

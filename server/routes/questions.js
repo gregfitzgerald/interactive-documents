@@ -61,6 +61,7 @@ function validateQuestion(input) {
   }
 
   data.is_required = input.is_required === undefined ? 1 : (input.is_required ? 1 : 0);
+  data.ai_check = data.question_type === 'open_text' && input.ai_check ? 1 : 0;
 
   if (data.question_type === 'multiple_choice') {
     const options = Array.isArray(input.options)
@@ -191,8 +192,8 @@ function nextPosition(documentId, pageNumber) {
 
 const insertQuestion = db.prepare(
   `INSERT INTO questions
-     (document_id, page_number, question_type, question_text, options, correct_answer, is_required, position, anchor)
-   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+     (document_id, page_number, question_type, question_text, options, correct_answer, is_required, position, anchor, ai_check)
+   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 );
 
 function getOwnedDocument(req, res) {
@@ -222,7 +223,7 @@ documentRouter.post('/', requireAuth, wrap(async (req, res) => {
   const result = insertQuestion.run(
     doc.id, data.page_number, data.question_type, data.question_text, data.options,
     data.correct_answer, data.is_required,
-    data.position ?? nextPosition(doc.id, data.page_number), data.anchor
+    data.position ?? nextPosition(doc.id, data.page_number), data.anchor, data.ai_check
   );
 
   res.status(201).json(getQuestionForEducator(result.lastInsertRowid));
@@ -269,7 +270,7 @@ documentRouter.post('/import', requireAuth, wrap(async (req, res) => {
       next.set(data.page_number, position + 1);
       return insertQuestion.run(
         doc.id, data.page_number, data.question_type, data.question_text, data.options,
-        data.correct_answer, data.is_required, position, data.anchor
+        data.correct_answer, data.is_required, position, data.anchor, data.ai_check
       ).lastInsertRowid;
     });
   })();
@@ -306,11 +307,11 @@ questionRouter.put('/:id', requireAuth, wrap(async (req, res) => {
     db.prepare(
       `UPDATE questions
        SET page_number = ?, question_type = ?, question_text = ?, options = ?,
-           correct_answer = ?, is_required = ?, position = ?, anchor = ?
+           correct_answer = ?, is_required = ?, position = ?, anchor = ?, ai_check = ?
        WHERE id = ?`
     ).run(
       data.page_number, data.question_type, data.question_text, data.options,
-      data.correct_answer, data.is_required, data.position, data.anchor, questionId
+      data.correct_answer, data.is_required, data.position, data.anchor, data.ai_check, questionId
     );
 
     if (switchedType) {

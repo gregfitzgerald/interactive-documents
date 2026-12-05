@@ -5,12 +5,15 @@
  * POST /api/sessions                   start a session
  * GET  /api/sessions/:token/progress   answers so far (to restore after reload)
  * POST /api/responses                  submit an answer
+ * GET  /api/sessions/:token/leaderboard points of everyone reading the document, when the educator turned that on
  */
 
 const express = require('express');
 const crypto = require('crypto');
 const db = require('../db');
-const { isoTime, parseCorrectAnswer, parseAnswer } = require('../serialize');
+const { answerFeedback } = require('../serialize');
+const { scoreFor } = require('../score');
+const ai = require('../ai');
 
 const router = express.Router();
 
@@ -22,19 +25,10 @@ function findSession(token) {
   return db.prepare('SELECT * FROM student_sessions WHERE session_token = ?').get(token);
 }
 
-/**
- * What a student gets back for a question they have answered. The answer key
- * is only ever revealed here, after the answer is recorded.
- */
-function answerFeedback(question, response) {
-  return {
-    question_id: question.id,
-    answer: parseAnswer(question.question_type, response.answer),
-    is_correct: response.is_correct === null ? null : response.is_correct === 1,
-    correct_answer: parseCorrectAnswer(question),
-    submitted_at: isoTime(response.submitted_at),
-  };
-}
+const tutorOn = documentId => {
+  const doc = db.prepare('SELECT tutor FROM documents WHERE id = ?').get(documentId);
+  return Boolean(doc.tutor) && ai.enabled();
+};
 
 // ─── POST /api/sessions ────────────────────────────────────────────────────────
 // Body: { share_token, student_name? }
@@ -70,8 +64,16 @@ router.get('/sessions/:token/progress', (req, res) => {
   const session = findSession(req.params.token);
   if (!session) return res.status(404).json({ error: 'Session not found' });
 
+  // An understanding check can only finish with the tutor; if the tutor has
+  // been switched off since, let the student through.
+  if (!tutorOn(session.document_id)) {
+    db.prepare(
+      "UPDATE responses SET check_status = 'moved_on', check_note = 'The tutor was switched off before the check finished.' WHERE session_id = ? AND check_status = 'pending'"
+    ).run(session.id);
+  }
+
   const rows = db.prepare(
-    `SELECT r.answer, r.is_correct, r.submitted_at,
+    `SELECT r.answer, r.is_correct, r.submitted_at, r.check_status,
             q.id, q.question_type, q.correct_answer
      FROM responses r
      JOIN questions q ON q.id = r.question_id
@@ -82,6 +84,7 @@ router.get('/sessions/:token/progress', (req, res) => {
   res.json({
     student_name: session.student_name,
     answers: rows.map(row => answerFeedback(row, row)),
+    score: scoreFor(session),
   });
 });
 
@@ -127,11 +130,16 @@ router.post('/responses', (req, res) => {
     }
   }
 
+  // An open answer marked for a tutor check holds the reading until the tutor settles it.
+  const check = question.question_type === 'open_text' && question.ai_check && tutorOn(session.document_id)
+    ? 'pending'
+    : null;
+
   const insert = db.prepare(
-    `INSERT INTO responses (session_id, question_id, answer, is_correct)
-     VALUES (?, ?, ?, ?)
+    `INSERT INTO responses (session_id, question_id, answer, is_correct, check_status)
+     VALUES (?, ?, ?, ?, ?)
      ON CONFLICT(session_id, question_id) DO NOTHING`
-  ).run(session.id, questionId, stored, is_correct);
+  ).run(session.id, questionId, stored, is_correct, check);
 
   db.prepare('UPDATE student_sessions SET last_active = CURRENT_TIMESTAMP WHERE id = ?').run(session.id);
 
@@ -141,7 +149,29 @@ router.post('/responses', (req, res) => {
   res.status(insert.changes ? 201 : 200).json({
     ...answerFeedback(question, response),
     already_answered: insert.changes === 0,
+    score: scoreFor(session),
   });
+});
+
+// ─── GET /api/sessions/:token/leaderboard ─────────────────────────────────────
+
+router.get('/sessions/:token/leaderboard', (req, res) => {
+  const session = findSession(req.params.token);
+  if (!session) return res.status(404).json({ error: 'Session not found' });
+
+  const doc = db.prepare('SELECT leaderboard FROM documents WHERE id = ?').get(session.document_id);
+  if (!doc.leaderboard) return res.json({ enabled: false, rows: [] });
+
+  const sessions = db.prepare('SELECT * FROM student_sessions WHERE document_id = ? ORDER BY started_at, id')
+    .all(session.document_id);
+  const ranked = sessions
+    .map((s, i) => ({ name: s.student_name || `Reader ${i + 1}`, points: scoreFor(s).points, you: s.id === session.id }))
+    .filter(row => row.points > 0 || row.you)
+    .sort((a, b) => b.points - a.points)
+    .map((row, i) => ({ rank: i + 1, ...row }));
+
+  // The top ten, plus the student's own row if it is further down.
+  res.json({ enabled: true, total: ranked.length, rows: ranked.filter(row => row.rank <= 10 || row.you) });
 });
 
 module.exports = router;

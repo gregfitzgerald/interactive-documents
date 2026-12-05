@@ -11,9 +11,20 @@
 
   <!-- ─── Sign in / register ──────────────────────────────────────────────── -->
   <div id="view-auth" class="auth-screen hidden">
+    <section class="auth-hero">
+      <span class="brand auth-brand"><span class="brand-mark"><i data-icon="logo" data-size="18"></i></span>Interactive Documents</span>
+      <h1>Readings your students actually finish.</h1>
+      <p>Turn any PDF into a guided reading with questions students answer as they go.</p>
+      <ul class="auth-points">
+        <li><i data-icon="quote"></i><span><b>Questions on the page.</b> Attach a question to a passage or a figure; the reading waits there until it is answered.</span></li>
+        <li><i data-icon="sparkles"></i><span><b>A tutor beside the text.</b> It knows the reading and how each student is answering, and checks that they understand before they move on.</span></li>
+        <li><i data-icon="chart"></i><span><b>See what landed.</b> Completion, answer breakdowns, every open response, and a summary of where the class went wrong.</span></li>
+      </ul>
+    </section>
+    <div class="auth-side">
     <div class="card auth-card">
-      <h1 class="auth-title">Interactive Documents</h1>
-      <p class="auth-subtitle">Turn any PDF into a guided reading with questions students answer as they go.</p>
+      <h2 class="auth-title">Welcome</h2>
+      <p class="auth-subtitle">Sign in to your documents, or create an account to start.</p>
 
       <div class="tab-bar" role="tablist">
         <button class="tab-btn active" data-tab="login" role="tab" aria-selected="true">Sign in</button>
@@ -30,7 +41,7 @@
           <input type="password" id="login-password" autocomplete="current-password" required />
         </div>
         <div id="login-error" class="form-error hidden" role="alert"></div>
-        <button type="submit" class="btn btn-primary btn-full">Sign in</button>
+        <button type="submit" class="btn btn-primary btn-lg btn-full">Sign in</button>
       </form>
 
       <form id="form-register" class="hidden">
@@ -43,26 +54,30 @@
           <input type="password" id="reg-password" autocomplete="new-password" required minlength="8" />
         </div>
         <div id="reg-error" class="form-error hidden" role="alert"></div>
-        <button type="submit" class="btn btn-primary btn-full">Create account</button>
+        <button type="submit" class="btn btn-primary btn-lg btn-full">Create account</button>
       </form>
+    </div>
     </div>
   </div>
 
   <!-- ─── Signed-in app ───────────────────────────────────────────────────── -->
   <div id="view-app" class="hidden">
     <nav class="top-nav">
-      <a class="nav-brand" href="#/">Interactive Documents</a>
+      <a class="brand nav-brand" href="#/"><span class="brand-mark"><i data-icon="logo" data-size="18"></i></span>Interactive Documents</a>
       <div class="nav-right">
         <span id="nav-email" class="nav-email"></span>
-        <button id="btn-logout" class="btn btn-sm">Sign out</button>
+        <button id="btn-logout" class="btn btn-ghost btn-sm">Sign out</button>
       </div>
     </nav>
 
     <!-- Document list -->
     <main id="view-docs" class="app-view hidden">
       <div class="page-header">
-        <h2>Your documents</h2>
-        <button id="btn-show-upload" class="btn btn-primary">Upload a PDF</button>
+        <div>
+          <h2>Your documents</h2>
+          <p class="page-sub">Upload a reading, place questions on it, and share one link with your students.</p>
+        </div>
+        <button id="btn-show-upload" class="btn btn-primary"><i data-icon="upload"></i>Upload a PDF</button>
       </div>
 
       <form id="form-upload" class="card panel hidden">
@@ -92,13 +107,13 @@
           <a class="back-link" href="#/">All documents</a>
           <div class="title-row">
             <h2 id="editor-doc-title"></h2>
-            <button id="btn-rename" class="btn btn-sm">Rename</button>
+            <button id="btn-rename" class="btn btn-ghost btn-sm"><i data-icon="pencil" data-size="14"></i>Rename</button>
           </div>
         </div>
         <div class="header-actions">
-          <a id="link-preview" class="btn" target="_blank" rel="noopener">Preview as student</a>
-          <a id="link-analytics" class="btn">Analytics</a>
-          <button id="btn-share" class="btn btn-primary" aria-expanded="false">Share</button>
+          <a id="link-preview" class="btn" target="_blank" rel="noopener"><i data-icon="eye"></i>Preview as student</a>
+          <a id="link-analytics" class="btn"><i data-icon="chart"></i>Analytics</a>
+          <button id="btn-share" class="btn btn-primary" aria-expanded="false"><i data-icon="share"></i>Share</button>
         </div>
       </div>
 
@@ -115,9 +130,9 @@
       <div class="editor-layout">
         <section class="pdf-col">
           <nav class="page-nav" aria-label="Pages">
-            <button id="btn-prev" class="btn" disabled>Previous</button>
+            <button id="btn-prev" class="btn" disabled><i data-icon="left"></i>Previous</button>
             <span id="page-indicator" class="page-indicator"></span>
-            <button id="btn-next" class="btn" disabled>Next</button>
+            <button id="btn-next" class="btn" disabled>Next<i data-icon="right"></i></button>
           </nav>
           <div class="anchor-bar">
             <div class="seg" role="group" aria-label="What dragging on the page does">
@@ -152,7 +167,10 @@
           <section class="card side-card">
             <div class="side-head">
               <h3 id="page-questions-title"></h3>
-              <button id="btn-add-question" class="btn btn-primary btn-sm">Add question</button>
+              <div class="side-head-actions">
+                <button id="btn-draft" class="btn btn-ai btn-sm hidden" title="Have AI draft questions for this page; you choose which to keep"><i data-icon="sparkles" data-size="14"></i>Draft with AI</button>
+                <button id="btn-add-question" class="btn btn-primary btn-sm"><i data-icon="plus" data-size="14"></i>Add question</button>
+              </div>
             </div>
             <p class="side-note">Select text or draw a box on the page to ask about that spot; a required question there holds back the rest of the page. "Add question" asks about the whole page.</p>
             <div id="page-questions" class="question-list"></div>
@@ -163,6 +181,22 @@
               <h3 id="outline-title">All questions</h3>
             </div>
             <div id="outline" class="outline"></div>
+          </section>
+
+          <section class="card side-card">
+            <div class="side-head"><h3>Student experience</h3></div>
+            <div class="settings">
+              <label class="switch">
+                <input type="checkbox" id="set-tutor" />
+                <span class="switch-track"></span>
+                <span class="switch-text">AI tutor<small id="set-tutor-note">Students can ask about the reading and be quizzed. Open questions marked "tutor check" hold the reading until the tutor confirms understanding.</small></span>
+              </label>
+              <label class="switch">
+                <input type="checkbox" id="set-leaderboard" />
+                <span class="switch-track"></span>
+                <span class="switch-text">Leaderboard<small>Students see each other's points, by the name they entered. Points, streaks, and badges are always shown to the student themselves.</small></span>
+              </label>
+            </div>
           </section>
         </aside>
       </div>
@@ -178,7 +212,9 @@
           </div>
         </div>
         <div class="header-actions">
-          <button id="btn-refresh-analytics" class="btn">Refresh</button>
+          <button id="btn-insights" class="btn btn-ai hidden"><i data-icon="sparkles"></i>Summarize with AI</button>
+          <button id="btn-export" class="btn"><i data-icon="download"></i>Export CSV</button>
+          <button id="btn-refresh-analytics" class="btn"><i data-icon="refresh"></i>Refresh</button>
         </div>
       </div>
       <div id="analytics-body"></div>
@@ -228,6 +264,11 @@
       <div id="open-section" class="field hidden">
         <label for="q-model">Sample answer <span class="hint">(optional; shown to students after they submit)</span></label>
         <textarea id="q-model" rows="3" maxlength="2000"></textarea>
+        <label class="switch ai-check-row">
+          <input type="checkbox" id="q-ai-check" />
+          <span class="switch-track"></span>
+          <span class="switch-text">Tutor checks understanding<small>After a student answers, the AI tutor asks follow-ups until the answer shows they understand (three replies at most), then the reading continues. Needs the AI tutor to be on.</small></span>
+        </label>
       </div>
 
       <label class="check-row">
@@ -258,6 +299,38 @@
         <button type="button" class="btn" id="dialog-cancel">Cancel</button>
       </div>
     </form>
+  </div>
+
+  <!-- ─── AI drafts ───────────────────────────────────────────────────────── -->
+  <div id="draft-modal" class="modal-overlay hidden">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="draft-title">
+      <div class="modal-header">
+        <h3 id="draft-title">Draft questions with AI</h3>
+        <button type="button" class="modal-close" id="draft-close" aria-label="Close">&times;</button>
+      </div>
+      <p class="panel-note" id="draft-note"></p>
+      <div class="draft-controls">
+        <div class="field">
+          <label for="draft-count">How many</label>
+          <select id="draft-count"><option>2</option><option selected>3</option><option>4</option><option>5</option></select>
+        </div>
+        <div class="field">
+          <label for="draft-kind">Kind</label>
+          <select id="draft-kind">
+            <option value="multiple_choice">Multiple choice</option>
+            <option value="mixed">Mixed</option>
+            <option value="open_text">Open response</option>
+          </select>
+        </div>
+        <button type="button" id="btn-draft-go" class="btn btn-ai"><i data-icon="sparkles"></i>Draft</button>
+      </div>
+      <div id="draft-error" class="form-error hidden" role="alert"></div>
+      <div id="draft-list" class="draft-list"></div>
+      <div class="form-actions">
+        <button type="button" id="btn-draft-add" class="btn btn-primary hidden">Add selected</button>
+        <button type="button" class="btn" id="draft-cancel">Close</button>
+      </div>
+    </div>
   </div>
 
   <div id="toast" class="toast hidden" role="status"></div>

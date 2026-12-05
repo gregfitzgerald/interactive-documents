@@ -15,9 +15,11 @@ process.env.DB_PATH = path.join(tmp, 'test.db');
 process.env.UPLOAD_DIR = path.join(tmp, 'uploads');
 process.env.JWT_SECRET = 'test-secret';
 process.env.AUTH_RATE_LIMIT = '1000';
+process.env.AI_DISABLED = '1'; // no real model in tests; individual tests install a stand-in
 
 const app = require('../server/app');
 const db = require('../server/db');
+const ai = require('../server/ai');
 
 const PDF_BYTES = Buffer.from('%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n');
 
@@ -612,4 +614,272 @@ test('pages and vendored PDF.js are served', async () => {
   const unknown = await call('GET', '/api/nope');
   assert.equal(unknown.status, 404);
   assert.deepEqual(unknown.data, { error: 'Not found' });
+});
+
+// ─── AI tutor, understanding checks, points ───────────────────────────────────
+
+/** Runs `fn` with a stand-in for the model; `reply` builds the model's JSON from the request. */
+async function withModel(reply, fn) {
+  const seen = [];
+  ai.setFake(async (request) => { seen.push(request); return reply(request, seen.length); });
+  try { return await fn(seen); } finally { ai.setFake(null); }
+}
+
+const tutorSay = (session, body) => call('POST', `/api/tutor/${session}/messages`, { body });
+
+test('without credentials the AI features are off and nothing else changes', async () => {
+  const { token } = await newEducator();
+  const doc = (await upload(token, 'Reading', SAMPLE_PDF)).data;
+
+  assert.deepEqual((await call('GET', '/api/ai/status')).data, { enabled: false, model: null });
+  assert.equal((await call('GET', `/api/documents/share/${doc.share_token}`)).data.document.tutor, false);
+  assert.equal((await call('POST', `/api/documents/${doc.id}/ai/questions`, { token, body: { page_number: 1 } })).status, 503);
+
+  // An open question marked for a tutor check behaves like any other when there is no tutor.
+  const q = (await call('POST', `/api/documents/${doc.id}/questions`, {
+    token, body: { page_number: 1, question_type: 'open_text', question_text: 'Explain.', correct_answer: 'Sample', ai_check: true },
+  })).data;
+  assert.equal(q.ai_check, true);
+  const session = await startSession(doc.share_token);
+  const given = (await answer(session, q.id, 'My answer')).data;
+  assert.equal(given.check_status, null);
+  assert.equal(given.correct_answer, 'Sample');
+  assert.equal((await tutorSay(session, { message: 'Hello', page_number: 1 })).status, 403);
+});
+
+test('tutor chat: grounded in the document and the student\'s answers; quick checks are graded on the server', async () => {
+  const { token } = await newEducator();
+  const doc = (await upload(token, 'Retrieval Practice', SAMPLE_PDF)).data;
+  const mc = (await call('POST', `/api/documents/${doc.id}/questions`, { token, body: mcQuestion() })).data;
+
+  await withModel(() => ({
+    reply: 'Good question. Look at page 1.',
+    quiz: { question: 'Which helps memory more?', options: ['Rereading', 'Recalling'], correct_index: 1, explanation: 'Recalling strengthens memory.' },
+    understood: false,
+    note: '',
+  }), async (seen) => {
+    assert.equal((await call('GET', `/api/documents/share/${doc.share_token}`)).data.document.tutor, true);
+    const session = await startSession(doc.share_token, 'Ada');
+    await answer(session, mc.id, 0); // wrong
+
+    assert.equal((await tutorSay(session, { page_number: 1 })).status, 400, 'a message is required');
+    const sent = await tutorSay(session, { message: 'What is retrieval practice?', page_number: 1, selection: 'studying by doing' });
+    assert.equal(sent.status, 200);
+    assert.equal(sent.data.message.text, 'Good question. Look at page 1.');
+    assert.equal(sent.data.check, null);
+
+    // The model was given the document, where the student is, and how they answered.
+    const request = seen[0];
+    assert.match(request.system[1].text, /Retrieval practice/);
+    assert.equal(request.system[1].cache_control.type, 'ephemeral');
+    const latest = request.messages.at(-1).content;
+    assert.match(latest, /on page 1/);
+    assert.match(latest, /chose "Nucleus" \(incorrect; the answer is "Mitochondrion"\)/);
+    assert.match(latest, /studying by doing/);
+    assert.match(latest, /What is retrieval practice\?$/);
+
+    // The quick check arrives without its key.
+    const quiz = sent.data.message.quiz;
+    assert.deepEqual(quiz.options, ['Rereading', 'Recalling']);
+    assert.equal(quiz.correct_index, undefined);
+    assert.equal(quiz.explanation, undefined);
+
+    assert.equal((await call('POST', `/api/tutor/${session}/quizzes/${quiz.id}`, { body: { answer: 7 } })).status, 400);
+    const graded = await call('POST', `/api/tutor/${session}/quizzes/${quiz.id}`, { body: { answer: 1 } });
+    assert.equal(graded.data.is_correct, true);
+    assert.equal(graded.data.quiz.explanation, 'Recalling strengthens memory.');
+    // 2 for the wrong document answer, 5 for the quick check.
+    assert.equal(graded.data.score.points, 7);
+    assert.deepEqual(graded.data.score.badges.map(b => b.id), ['first_step', 'curious', 'finisher']);
+    // A second answer does not change the first.
+    assert.equal((await call('POST', `/api/tutor/${session}/quizzes/${quiz.id}`, { body: { answer: 0 } })).data.quiz.answer, 1);
+
+    // Another student's session cannot answer it.
+    const other = await startSession(doc.share_token);
+    assert.equal((await call('POST', `/api/tutor/${other}/quizzes/${quiz.id}`, { body: { answer: 1 } })).status, 404);
+
+    // The conversation is restored on reload, and the tutor hears how the quick check went.
+    const thread = (await call('GET', `/api/tutor/${session}`)).data;
+    assert.equal(thread.enabled, true);
+    assert.deepEqual(thread.messages.map(m => [m.role, m.kind]), [['user', 'chat'], ['assistant', 'chat'], ['user', 'event']]);
+    assert.equal(thread.messages[1].text, 'Good question. Look at page 1.');
+    assert.equal(thread.messages[1].quiz.correct_index, 1);
+    await tutorSay(session, { message: 'Thanks', page_number: 1 });
+    assert.match(seen[1].messages.at(-2).content, /I chose "Recalling" \(correct\)/);
+    assert.match(seen[1].messages[1].content, /\[Quick check asked: Which helps memory more\?\]/);
+  });
+
+  // Turning the tutor off for the document closes the chat.
+  await withModel(() => ({ reply: 'x', quiz: null, understood: false, note: '' }), async () => {
+    assert.equal((await call('PUT', `/api/documents/${doc.id}`, { token, body: { tutor: false } })).data.tutor, false);
+    assert.equal((await call('GET', `/api/documents/share/${doc.share_token}`)).data.document.tutor, false);
+    const session = await startSession(doc.share_token);
+    assert.equal((await tutorSay(session, { message: 'Hi', page_number: 1 })).status, 403);
+    assert.equal((await call('PUT', `/api/documents/${doc.id}`, { token, body: { tutor: 'yes' } })).status, 400);
+  });
+});
+
+test('understanding check: holds the answer key until the tutor is satisfied, and never traps the student', async () => {
+  const { token } = await newEducator();
+  const doc = (await upload(token, 'Retrieval Practice', SAMPLE_PDF)).data;
+  const q = (await call('POST', `/api/documents/${doc.id}/questions`, {
+    token, body: { page_number: 1, question_type: 'open_text', question_text: 'Put the core claim in your own words.', correct_answer: 'Recalling beats rereading.', ai_check: true },
+  })).data;
+  const progress = async session => (await call('GET', `/api/sessions/${session}/progress`)).data;
+
+  // Understood on the second reply.
+  await withModel((request, n) => (n < 3
+    ? { reply: 'What does recalling do that rereading does not?', quiz: null, understood: false, note: 'Restated the title only.' }
+    : { reply: 'Exactly.', quiz: null, understood: true, note: 'Explained that recall strengthens memory.' }),
+  async (seen) => {
+    const session = await startSession(doc.share_token, 'Ada');
+    const given = (await answer(session, q.id, 'It is about studying.')).data;
+    assert.equal(given.check_status, 'pending');
+    assert.equal(given.correct_answer, null, 'the sample answer waits for the check');
+    assert.equal(given.score.finished, false);
+
+    const first = (await tutorSay(session, { question_id: q.id, page_number: 1 })).data;
+    assert.equal(first.check.status, 'pending');
+    assert.equal(first.check.replies_left, 3);
+    assert.match(seen[0].messages.at(-1).content, /UNDERSTANDING CHECK in progress on Q1/);
+    assert.match(seen[0].messages.at(-1).content, /sample answer.*Recalling beats rereading/);
+    assert.match(seen[0].messages.at(-1).content, /Please check my understanding\.$/);
+
+    const second = (await tutorSay(session, { question_id: q.id, page_number: 1, message: 'Not sure.' })).data;
+    assert.equal(second.check.replies_left, 2);
+    assert.equal((await progress(session)).answers[0].check_status, 'pending');
+
+    const third = (await tutorSay(session, { question_id: q.id, page_number: 1, message: 'Recalling makes the memory stronger.' })).data;
+    assert.equal(third.check.status, 'understood');
+    assert.equal(third.check.answer.correct_answer, 'Recalling beats rereading.');
+    assert.equal(third.score.points, 15);
+    assert.equal(third.score.finished, true);
+    assert.ok(third.score.badges.some(b => b.id === 'deep_thinker'));
+
+    const stats = (await call('GET', `/api/documents/${doc.id}/analytics`, { token })).data;
+    assert.equal(stats.questions[0].answers[0].check_status, 'understood');
+    assert.equal(stats.questions[0].answers[0].check_note, 'Explained that recall strengthens memory.');
+    assert.equal(stats.students[0].points, 15);
+  });
+
+  // Never understood: the reading continues after three replies.
+  await withModel(() => ({ reply: 'Try again.', quiz: null, understood: false, note: 'Did not get there.' }), async () => {
+    const session = await startSession(doc.share_token);
+    await answer(session, q.id, 'Dunno');
+    await tutorSay(session, { question_id: q.id, page_number: 1 });
+    await tutorSay(session, { question_id: q.id, page_number: 1, message: 'a' });
+    await tutorSay(session, { question_id: q.id, page_number: 1, message: 'b' });
+    const last = (await tutorSay(session, { question_id: q.id, page_number: 1, message: 'c' })).data;
+    assert.equal(last.check.status, 'moved_on');
+    assert.equal(last.score.points, 5);
+    assert.equal(last.score.finished, true);
+  });
+
+  // The model fails: the student is let through and the educator is told.
+  await withModel(() => { throw new Error('down'); }, async () => {
+    const session = await startSession(doc.share_token);
+    await answer(session, q.id, 'Something');
+    const out = await tutorSay(session, { question_id: q.id, page_number: 1 });
+    assert.equal(out.status, 200);
+    assert.equal(out.data.check.status, 'moved_on');
+    assert.equal((await tutorSay(session, { message: 'Hello?', page_number: 1 })).status, 502);
+  });
+
+  // The tutor is switched off mid-check: loading progress releases it.
+  let held;
+  await withModel(() => ({ reply: 'Hm.', quiz: null, understood: false, note: '' }), async () => {
+    held = await startSession(doc.share_token);
+    assert.equal((await answer(held, q.id, 'Something')).data.check_status, 'pending');
+  });
+  assert.equal((await progress(held)).answers[0].check_status, 'moved_on');
+});
+
+test('points, streaks, badges, and the leaderboard', async () => {
+  const { token } = await newEducator();
+  const doc = (await upload(token)).data;
+  const ids = [];
+  for (let i = 0; i < 3; i++) ids.push((await call('POST', `/api/documents/${doc.id}/questions`, { token, body: mcQuestion() })).data.id);
+
+  const ace = await startSession(doc.share_token, 'Ace');
+  let last;
+  for (const id of ids) last = (await answer(ace, id, 1)).data;
+  assert.equal(last.score.points, 30);
+  assert.equal(last.score.streak, 3);
+  assert.deepEqual(last.score.badges.map(b => b.id), ['first_step', 'on_a_roll', 'finisher', 'flawless']);
+
+  const other = await startSession(doc.share_token);
+  await answer(other, ids[0], 1);
+  const broke = (await answer(other, ids[1], 0)).data.score;
+  assert.equal(broke.points, 12);
+  assert.equal(broke.streak, 0);
+  assert.equal(broke.best_streak, 1);
+
+  assert.deepEqual((await call('GET', `/api/sessions/${other}/leaderboard`)).data, { enabled: false, rows: [] });
+  assert.equal((await call('PUT', `/api/documents/${doc.id}`, { token, body: { leaderboard: true } })).data.leaderboard, true);
+  assert.equal((await call('GET', `/api/documents/share/${doc.share_token}`)).data.document.leaderboard, true);
+  const board = (await call('GET', `/api/sessions/${other}/leaderboard`)).data;
+  assert.deepEqual(board.rows, [
+    { rank: 1, name: 'Ace', points: 30, you: false },
+    { rank: 2, name: 'Reader 2', points: 12, you: true },
+  ]);
+});
+
+test('AI question drafts are checked before they reach the educator', async () => {
+  const { token } = await newEducator();
+  const doc = (await upload(token, 'Retrieval Practice', SAMPLE_PDF)).data;
+
+  await withModel(() => ({ questions: [
+    { question_type: 'multiple_choice', question_text: 'What is retrieval practice?', options: ['Rereading', 'Recalling on purpose', 'Highlighting'], correct_index: 1, sample_answer: '', quote: 'Retrieval practice is the name for studying by doing the second thing on purpose.' },
+    { question_type: 'multiple_choice', question_text: 'Quote is not on the page', options: ['A', 'B'], correct_index: 0, sample_answer: '', quote: 'This sentence appears nowhere in the reading at all.' },
+    { question_type: 'multiple_choice', question_text: 'Key out of range', options: ['A', 'B'], correct_index: 5, sample_answer: '', quote: '' },
+    { question_type: 'open_text', question_text: 'Explain it.', options: [], correct_index: 0, sample_answer: 'Recall beats rereading.', quote: '' },
+  ] }), async (seen) => {
+    assert.equal((await call('POST', `/api/documents/${doc.id}/ai/questions`, { token, body: { page_number: 99 } })).status, 400);
+    const { status, data } = await call('POST', `/api/documents/${doc.id}/ai/questions`, { token, body: { page_number: 1, count: 4, kind: 'mixed' } });
+    assert.equal(status, 200);
+    assert.match(seen[0].messages[0].content, /Write 4 questions, mostly multiple choice/);
+    assert.deepEqual(data.drafts.map(d => d.question_text), ['What is retrieval practice?', 'Quote is not on the page', 'Explain it.']);
+    assert.deepEqual(data.drafts[0].anchor, { quote: 'Retrieval practice is the name for studying by doing the second thing on purpose.' });
+    assert.equal(data.drafts[1].anchor, null);
+    assert.equal(data.drafts[2].correct_answer, 'Recall beats rereading.');
+
+    // Nothing was saved, and the drafts import as they are.
+    assert.equal((await call('GET', `/api/documents/${doc.id}`, { token })).data.questions.length, 0);
+    const imported = await call('POST', `/api/documents/${doc.id}/questions/import`, { token, body: { questions: data.drafts } });
+    assert.equal(imported.status, 201);
+    assert.ok(imported.data.questions[0].anchor.rects.length > 0);
+
+    // Another educator cannot use it on this document.
+    const stranger = await newEducator();
+    assert.equal((await call('POST', `/api/documents/${doc.id}/ai/questions`, { token: stranger.token, body: { page_number: 1 } })).status, 404);
+  });
+});
+
+test('class insights and the CSV export', async () => {
+  const { token } = await newEducator();
+  const doc = (await upload(token)).data;
+  const mc = (await call('POST', `/api/documents/${doc.id}/questions`, { token, body: mcQuestion() })).data;
+  const open = (await call('POST', `/api/documents/${doc.id}/questions`, { token, body: { page_number: 1, question_type: 'open_text', question_text: 'Why, "exactly"?' } })).data;
+
+  await withModel(() => ({ summary: 'Most got it.', findings: [{ title: 'Q1', detail: 'Fine.' }], suggestions: ['Review ATP.'] }), async (seen) => {
+    assert.equal((await call('POST', `/api/documents/${doc.id}/ai/insights`, { token })).status, 422, 'nothing to summarize yet');
+    const session = await startSession(doc.share_token, '=HYPERLINK("http://x")');
+    await answer(session, mc.id, 1);
+    await answer(session, open.id, 'Because, "reasons"');
+    const { status, data } = await call('POST', `/api/documents/${doc.id}/ai/insights`, { token });
+    assert.equal(status, 200);
+    assert.equal(data.summary, 'Most got it.');
+    assert.match(seen[0].messages[0].content, /\[correct\] "Mitochondrion": 1/);
+    assert.doesNotMatch(seen[0].messages[0].content, /HYPERLINK/, 'student names are not sent');
+  });
+
+  const res = await fetch(`${base}/api/documents/${doc.id}/analytics/export.csv`, { headers: { Authorization: `Bearer ${token}` } });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type'), /text\/csv/);
+  const lines = (await res.text()).replace(/^﻿/, '').trim().split('\r\n');
+  assert.equal(lines.length, 2);
+  assert.match(lines[0], /"Q1 \(p\. 1\): Which organelle makes ATP\?","Q2 \(p\. 1\): Why, ""exactly""\?"$/);
+  assert.match(lines[1], /^"'=HYPERLINK\(""http:\/\/x""\)"/, 'a name that looks like a formula is defused');
+  assert.match(lines[1], /"yes","15","1","1","Mitochondrion","Because, ""reasons"""$/);
+  assert.equal((await fetch(`${base}/api/documents/${doc.id}/analytics/export.csv`)).status, 401);
 });

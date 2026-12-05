@@ -101,6 +101,7 @@ function portable(q) {
   if (q.question_type === 'multiple_choice') out.options = q.options;
   if (q.correct_answer !== null && q.correct_answer !== '') out.correct_answer = q.correct_answer;
   if (q.anchor) out.anchor = q.anchor;
+  if (q.ai_check) out.ai_check = true;
   return out;
 }
 

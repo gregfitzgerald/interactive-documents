@@ -8,6 +8,7 @@
 
 import { loadPdf, createPageRenderer, onResizeEnd } from '/shared/pdf.js';
 import { drawAnchors, setActiveAnchor, selectionAnchor, clampRect, flash, excerpt } from '/shared/anchors.js';
+import { icon, hydrateIcons } from '/shared/icons.js';
 
 const LS_TOKEN = 'idoc_educator_jwt';
 const LS_EMAIL = 'idoc_educator_email';
@@ -30,6 +31,7 @@ const state = {
   pending: null,     // anchor just selected or drawn, not yet attached to a question
   reanchorId: null,  // question waiting to be placed by the next selection or box
   analyticsId: null,
+  ai: { enabled: false }, // whether the server can reach the model
 };
 
 const stage = $('editor-stage');
@@ -72,14 +74,14 @@ function toast(message) {
 
 /** Disables a button and swaps its label while an async action runs. */
 async function busy(button, label, action) {
-  const original = button.textContent;
+  const original = [...button.childNodes]; // label and icon
   button.disabled = true;
   button.textContent = label;
   try {
     return await action();
   } finally {
     button.disabled = false;
-    button.textContent = original;
+    button.replaceChildren(...original);
   }
 }
 
@@ -261,25 +263,32 @@ async function openDocumentList() {
 
   if (documents.length === 0) {
     return list.replaceChildren(h('div', { class: 'card empty-state' },
+      h('span', { class: 'empty-icon' }, icon('file', 24)),
       h('h3', {}, 'No documents yet'),
       h('p', {}, 'Upload a PDF, add questions to its pages, then share the link with your students.'),
+      h('button', { class: 'btn btn-primary', onclick: () => $('btn-show-upload').click() }, icon('upload'), 'Upload your first PDF'),
     ));
   }
 
   list.replaceChildren(...documents.map(doc =>
     h('article', { class: 'card doc-item' },
-      h('div', { class: 'doc-info' },
-        h('a', { class: 'doc-title', href: `#/doc/${doc.id}` }, doc.title),
-        h('p', { class: 'doc-meta' }, [
-          plural(doc.question_count, 'question'),
-          `${plural(doc.session_count, 'student')} started`,
-          `Uploaded ${formatDate(doc.created_at)}`,
-        ].join(' · ')),
+      h('div', { class: 'doc-top' },
+        h('span', { class: 'doc-icon' }, icon('file', 20)),
+        h('div', { class: 'doc-info' },
+          h('a', { class: 'doc-title', href: `#/doc/${doc.id}` }, doc.title),
+          h('p', { class: 'doc-meta' }, `Uploaded ${formatDate(doc.created_at)}`),
+        ),
+      ),
+      h('div', { class: 'doc-stats' },
+        h('div', { class: 'doc-stat' }, h('b', {}, String(doc.question_count)), h('span', {}, doc.question_count === 1 ? 'question' : 'questions')),
+        h('div', { class: 'doc-stat' }, h('b', {}, String(doc.session_count)), h('span', {}, doc.session_count === 1 ? 'student' : 'students')),
+        doc.tutor && h('div', { class: 'doc-stat' }, h('b', {}, icon('sparkles', 18)), h('span', {}, 'tutor on')),
       ),
       h('div', { class: 'doc-actions' },
-        h('a', { class: 'btn btn-sm', href: `#/doc/${doc.id}` }, 'Edit'),
-        h('a', { class: 'btn btn-sm', href: `#/doc/${doc.id}/analytics` }, 'Analytics'),
-        h('button', { class: 'btn btn-sm btn-danger', onclick: () => deleteDocument(doc) }, 'Delete'),
+        h('a', { class: 'btn btn-sm', href: `#/doc/${doc.id}` }, icon('pencil', 14), 'Edit'),
+        h('a', { class: 'btn btn-sm', href: `#/doc/${doc.id}/analytics` }, icon('chart', 14), 'Analytics'),
+        h('span', { class: 'spacer' }),
+        h('button', { class: 'btn btn-sm btn-ghost btn-danger', 'aria-label': `Delete ${doc.title}`, title: 'Delete', onclick: () => deleteDocument(doc) }, icon('trash', 14)),
       ),
     )
   ));
@@ -399,6 +408,7 @@ function renderDocumentHeader() {
   $('link-analytics').href = `#/doc/${state.doc.id}/analytics`;
   $('share-url').value = shareUrl(state.doc.share_token);
   $('columns-mode').value = state.doc.columns;
+  renderSettings();
 }
 
 async function refreshQuestions() {
@@ -489,6 +499,7 @@ function buildQuestionCard(q, index, siblings) {
       h('span', { class: q.anchor ? 'q-number' : 'q-number is-page', title: q.anchor ? 'Marked on the page with this number' : 'About the whole page' }, String(index + 1)),
       h('span', { class: 'tag tag-accent' }, typeLabel(q.question_type)),
       h('span', { class: q.is_required ? 'tag tag-warn' : 'tag' }, q.is_required ? 'Required' : 'Optional'),
+      q.ai_check && h('span', { class: 'tag tag-ai', title: state.doc.tutor ? null : 'The AI tutor is off for this document, so this has no effect' }, 'Tutor check'),
       q.response_count > 0 && h('span', { class: 'tag tag-good' }, plural(q.response_count, 'response')),
     ),
     q.anchor?.quote && h('p', { class: 'q-quote' }, excerpt(q.anchor.quote)),
@@ -499,8 +510,8 @@ function buildQuestionCard(q, index, siblings) {
       !q.anchor && loose.length > 1 && h('button', { class: 'btn btn-sm', disabled: looseIndex === loose.length - 1, 'aria-label': 'Move down', onclick: () => moveQuestion(loose, looseIndex, 1) }, 'Down'),
       h('button', { class: 'btn btn-sm', onclick: () => startReanchor(q) }, q.anchor ? 'Move anchor' : 'Place on page'),
       h('span', { class: 'spacer' }),
-      h('button', { class: 'btn btn-sm', onclick: () => openQuestionDialog(q) }, 'Edit'),
-      h('button', { class: 'btn btn-sm btn-danger', onclick: () => deleteQuestion(q) }, 'Delete'),
+      h('button', { class: 'btn btn-sm', onclick: () => openQuestionDialog(q) }, icon('pencil', 13), 'Edit'),
+      h('button', { class: 'btn btn-sm btn-ghost btn-danger', 'aria-label': 'Delete question', title: 'Delete', onclick: () => deleteQuestion(q) }, icon('trash', 14)),
     ),
   );
 }
@@ -823,6 +834,7 @@ function openQuestionDialog(q, anchor = null) {
   $('q-text').value = q ? q.question_text : '';
   $('q-required').checked = q ? q.is_required : true;
   $('q-model').value = q && q.question_type === 'open_text' ? (q.correct_answer || '') : '';
+  $('q-ai-check').checked = Boolean(q?.ai_check);
 
   if (q && q.question_type === 'multiple_choice') {
     q.options.forEach((option, i) => addOptionRow(option, i === q.correct_answer));
@@ -882,6 +894,7 @@ function readQuestionDialog() {
     if (payload.correct_answer === null) throw new Error('Select which choice is correct.');
   } else {
     payload.correct_answer = $('q-model').value.trim();
+    payload.ai_check = $('q-ai-check').checked;
   }
   return payload;
 }
@@ -955,20 +968,26 @@ async function openAnalytics(id) {
 
   document.title = `Analytics: ${data.document_title} - Interactive Documents`;
   $('analytics-doc-title').textContent = `Analytics: ${data.document_title}`;
+  $('analytics-doc-title').dataset.title = data.document_title;
+  $('btn-insights').classList.toggle('hidden', !state.ai.enabled);
   body.replaceChildren(...buildAnalytics(data));
 }
 
 function buildAnalytics(data) {
-  const stat = (value, label) => h('div', { class: 'card stat-card' },
-    h('div', { class: 'stat-value' }, String(value)),
-    h('div', { class: 'stat-label' }, label));
-
+  const stat = (name, value, label) => h('div', { class: 'card stat-card' },
+    h('span', { class: 'stat-icon' }, icon(name, 20)),
+    h('div', {},
+      h('div', { class: 'stat-value' }, String(value)),
+      h('div', { class: 'stat-label' }, label)));
+  const mc = data.questions.filter(q => q.question_type === 'multiple_choice');
+  const mcAnswers = mc.reduce((sum, q) => sum + q.total_responses, 0);
+  const mcCorrect = mc.reduce((sum, q) => sum + q.correct_count, 0);
   const sections = [
     h('div', { class: 'stats-row' },
-      stat(data.total_sessions, 'Students started'),
-      stat(data.completed_sessions, 'Completed'),
-      stat(`${data.completion_rate}%`, 'Completion rate'),
-      stat(`${data.required_questions} / ${data.total_questions}`, 'Required / all questions'),
+      stat('users', data.total_sessions, 'Students started'),
+      stat('check', `${data.completed_sessions}`, `Completed (${data.completion_rate}%)`),
+      stat('award', mcAnswers ? `${Math.round((mcCorrect / mcAnswers) * 100)}%` : '–', 'Multiple choice correct'),
+      stat('help', `${data.required_questions} / ${data.total_questions}`, 'Required / all questions'),
     ),
   ];
 
@@ -996,8 +1015,8 @@ function buildQuestionStats(q, index) {
     h('span', { class: 'tag' }, `Q${index + 1} · page ${q.page_number}`),
     h('span', { class: 'tag tag-accent' }, typeLabel(q.question_type)),
     h('span', { class: q.is_required ? 'tag tag-warn' : 'tag' }, q.is_required ? 'Required' : 'Optional'),
+    q.ai_check && h('span', { class: 'tag tag-ai' }, 'Tutor check'),
   );
-
   let detail;
   if (q.question_type === 'multiple_choice') {
     detail = [
@@ -1018,12 +1037,23 @@ function buildQuestionStats(q, index) {
       q.model_answer && h('p', { class: 'q-model' }, h('span', { class: 'q-key' }, 'Sample answer'), ' ', q.model_answer),
       h('div', { class: 'open-answers' }, q.answers.map(a =>
         h('div', { class: 'open-answer' },
-          h('span', { class: 'open-answer-who' }, a.student),
-          h('p', {}, a.answer)))),
+          h('span', { class: 'open-answer-who' }, a.student, checkTag(a.check_status)),
+          h('p', {}, a.answer),
+          a.check_note && h('p', { class: 'check-note' }, `Tutor: ${a.check_note}`)))),
     ];
   }
 
   return h('article', { class: 'card stat-question' }, head, h('p', { class: 'q-text' }, q.question_text), detail);
+}
+
+function checkTag(status) {
+  if (!status) return null;
+  const [cls, label] = {
+    understood: ['tag tag-good', 'Understood'],
+    moved_on: ['tag tag-warn', 'Not confirmed'],
+    pending: ['tag tag-ai', 'Check in progress'],
+  }[status] || ['tag', status];
+  return h('span', { class: cls }, label);
 }
 
 function buildStudentTable(data) {
@@ -1035,14 +1065,14 @@ function buildStudentTable(data) {
 
   const answerCell = (q, a) => {
     if (!a) return h('span', { class: 'muted' }, 'No answer');
-    if (q.question_type !== 'multiple_choice') return a.answer;
+    if (q.question_type !== 'multiple_choice') return [a.answer, ' ', checkTag(a.check_status)];
     const label = q.answer_distribution[a.answer]?.label ?? `Choice ${a.answer + 1}`;
     return [label, ' ', h('span', { class: a.is_correct ? 'tag tag-good' : 'tag tag-bad' }, a.is_correct ? 'Correct' : 'Incorrect')];
   };
 
   const rows = data.students.flatMap(s => {
     const detail = h('tr', { class: 'student-detail hidden' },
-      h('td', { colspan: 7 },
+      h('td', { colspan: 8 },
         h('ol', { class: 'student-answers' }, data.questions.map(q =>
           h('li', {},
             h('span', { class: 'student-question' }, q.question_text),
@@ -1064,6 +1094,7 @@ function buildStudentTable(data) {
         h('td', {}, status(s)),
         h('td', {}, `${s.answered_required} / ${data.required_questions}`),
         h('td', {}, s.mc_answered ? `${s.mc_correct} / ${s.mc_answered}` : '–'),
+        h('td', {}, String(s.points)),
         h('td', {}, formatDateTime(s.started_at)),
         h('td', {}, formatDateTime(s.last_active)),
         h('td', { class: 'cell-action' }, data.questions.length > 0 && toggle),
@@ -1075,20 +1106,185 @@ function buildStudentTable(data) {
   return h('div', { class: 'card table-wrap' },
     h('table', { class: 'student-table' },
       h('thead', {}, h('tr', {},
-        ['Student', 'Status', 'Required answered', 'Multiple choice correct', 'Started', 'Last active', '']
+        ['Student', 'Status', 'Required answered', 'Multiple choice correct', 'Points', 'Started', 'Last active', '']
           .map(label => h('th', { scope: 'col' }, label)))),
       h('tbody', {}, rows)));
 }
 
+// ─── AI drafts ─────────────────────────────────────────────────────────────────
+// The server drafts questions for the current page; nothing is saved until the
+// educator picks which ones to keep.
+
+const drafts = { list: [] };
+
+function openDraftDialog() {
+  $('draft-note').textContent = `Questions for page ${state.page}. Each draft is attached to the passage it asks about when that passage can be found on the page. Review them, keep the ones you want, and edit them afterward like any other question.`;
+  $('draft-list').replaceChildren();
+  setError($('draft-error'), '');
+  $('btn-draft-add').classList.add('hidden');
+  drafts.list = [];
+  $('draft-modal').classList.remove('hidden');
+  $('btn-draft-go').focus();
+}
+
+function closeDraftDialog() {
+  $('draft-modal').classList.add('hidden');
+}
+
+function buildDraft(d, index) {
+  const body = d.question_type === 'multiple_choice'
+    ? h('ol', { class: 'q-options' }, d.options.map((option, i) =>
+      h('li', { class: i === d.correct_answer ? 'correct' : null }, option, i === d.correct_answer && h('span', { class: 'q-key' }, 'correct'))))
+    : d.correct_answer && h('p', { class: 'q-model' }, h('span', { class: 'q-key' }, 'Sample answer'), ' ', d.correct_answer);
+  return h('label', { class: 'draft' },
+    h('input', { type: 'checkbox', checked: true, 'data-index': index }),
+    h('div', { class: 'draft-body' },
+      h('div', { class: 'q-tags' },
+        h('span', { class: 'tag tag-accent' }, typeLabel(d.question_type)),
+        h('span', { class: 'tag' }, d.anchor ? 'On a passage' : 'Whole page')),
+      d.anchor?.quote && h('p', { class: 'q-quote' }, excerpt(d.anchor.quote, 140)),
+      h('p', { class: 'q-text' }, d.question_text),
+      body));
+}
+
+async function generateDrafts() {
+  setError($('draft-error'), '');
+  const list = $('draft-list');
+  const spinner = h('div', { class: 'spinner' });
+  list.replaceChildren(h('div', { class: 'draft-loading' }, spinner, 'Reading the page and drafting questions. This can take a minute.'));
+  $('btn-draft-add').classList.add('hidden');
+  try {
+    const out = await busy($('btn-draft-go'), 'Drafting...', () => api('POST', `/api/documents/${state.doc.id}/ai/questions`, {
+      page_number: state.page,
+      count: Number($('draft-count').value),
+      kind: $('draft-kind').value,
+    }));
+    drafts.list = out.drafts;
+    list.replaceChildren(...out.drafts.map(buildDraft));
+    $('btn-draft-add').classList.remove('hidden');
+  } catch (err) {
+    list.replaceChildren();
+    setError($('draft-error'), err.message);
+  }
+}
+
+async function addDrafts() {
+  const picked = [...$('draft-list').querySelectorAll('input:checked')].map(input => drafts.list[Number(input.dataset.index)]);
+  if (!picked.length) return setError($('draft-error'), 'Select at least one question to add.');
+  try {
+    await busy($('btn-draft-add'), 'Adding...', () => api('POST', `/api/documents/${state.doc.id}/questions/import`, { questions: picked }));
+    closeDraftDialog();
+    await refreshQuestions();
+    toast(`${plural(picked.length, 'question')} added.`);
+  } catch (err) {
+    setError($('draft-error'), err.message);
+  }
+}
+
+function initDrafts() {
+  $('btn-draft').addEventListener('click', openDraftDialog);
+  $('btn-draft-go').addEventListener('click', generateDrafts);
+  $('btn-draft-add').addEventListener('click', addDrafts);
+  $('draft-close').addEventListener('click', closeDraftDialog);
+  $('draft-cancel').addEventListener('click', closeDraftDialog);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !$('draft-modal').classList.contains('hidden')) closeDraftDialog();
+  });
+}
+
+// ─── Settings ──────────────────────────────────────────────────────────────────
+
+function renderSettings() {
+  $('set-tutor').checked = state.doc.tutor && state.ai.enabled;
+  $('set-tutor').disabled = !state.ai.enabled;
+  $('set-tutor-note').textContent = state.ai.enabled
+    ? 'Students can ask about the reading and be quizzed. Open questions marked "tutor check" hold the reading until the tutor confirms understanding.'
+    : 'Not available: the server has no Anthropic credentials. See the README to turn AI features on.';
+  $('set-leaderboard').checked = state.doc.leaderboard;
+  $('btn-draft').classList.toggle('hidden', !state.ai.enabled);
+}
+
+function initSettings() {
+  for (const key of ['tutor', 'leaderboard']) {
+    $(`set-${key}`).addEventListener('change', async (e) => {
+      try {
+        state.doc = await api('PUT', `/api/documents/${state.doc.id}`, { [key]: e.target.checked });
+        toast(`${key === 'tutor' ? 'AI tutor' : 'Leaderboard'} ${e.target.checked ? 'on' : 'off'}.`);
+      } catch (err) {
+        toast(err.message);
+      }
+      renderSettings();
+    });
+  }
+}
+
+async function loadAiStatus() {
+  try {
+    state.ai = await api('GET', '/api/ai/status');
+  } catch {
+    state.ai = { enabled: false };
+  }
+}
+
+// ─── Analytics tools ───────────────────────────────────────────────────────────
+
+async function exportCsv() {
+  try {
+    const res = await fetch(`/api/documents/${state.analyticsId}/analytics/export.csv`, {
+      headers: { Authorization: `Bearer ${state.token}` },
+    });
+    if (!res.ok) throw new Error(`Export failed (${res.status})`);
+    const url = URL.createObjectURL(await res.blob());
+    const name = ($('analytics-doc-title').dataset.title || 'results').replace(/[^\w\s-]+/g, '').trim().replace(/\s+/g, '-').slice(0, 80) || 'results';
+    const link = h('a', { href: url, download: `${name}-results.csv` });
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+async function showInsights() {
+  const id = state.analyticsId;
+  try {
+    const out = await busy($('btn-insights'), 'Reading the answers...', () => api('POST', `/api/documents/${id}/ai/insights`));
+    if (state.analyticsId !== id) return;
+    $('analytics-body').querySelector('.insights')?.remove();
+    const card = h('section', { class: 'card insights' },
+      h('div', { class: 'insights-head' }, icon('sparkles', 14), 'AI summary of the class'),
+      h('p', { class: 'insights-summary' }, out.summary),
+      out.findings.length > 0 && [
+        h('h4', {}, 'What stands out'),
+        h('ul', {}, out.findings.map(f => h('li', {}, h('b', {}, f.title), ' ', f.detail))),
+      ],
+      out.suggestions.length > 0 && [
+        h('h4', {}, 'Ideas for class'),
+        h('ul', {}, out.suggestions.map(s => h('li', {}, s))),
+      ],
+    );
+    $('analytics-body').prepend(card);
+    card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
 function initAnalytics() {
   $('btn-refresh-analytics').addEventListener('click', () => openAnalytics(state.analyticsId));
+  $('btn-export').addEventListener('click', exportCsv);
+  $('btn-insights').addEventListener('click', showInsights);
 }
 
 // ─── Start ─────────────────────────────────────────────────────────────────────
 
+hydrateIcons();
 initAuth();
 initDocumentList();
 initEditor();
 initQuestionDialog();
+initDrafts();
+initSettings();
 initAnalytics();
-route();
+loadAiStatus().then(route);

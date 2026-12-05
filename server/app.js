@@ -26,9 +26,14 @@ app.use(express.json({ limit: '100kb' }));
 app.use(express.static(clientDir));
 // PDF.js is served from the installed package: no CDN, works offline.
 app.use('/vendor/pdfjs', express.static(pdfjsDir, { maxAge: '7d' }));
+app.use('/vendor/inter', express.static(
+  path.join(path.dirname(require.resolve('@fontsource-variable/inter/package.json')), 'files'),
+  { maxAge: '30d' },
+));
 
 // ─── API ──────────────────────────────────────────────────────────────────────
 const questionsRoutes = require('./routes/questions');
+const aiRoutes = require('./routes/ai');
 
 app.use('/api/auth', rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -39,6 +44,9 @@ app.use('/api/auth', rateLimit({
 }), require('./routes/auth'));
 app.use('/api/documents/:id/questions', questionsRoutes.documentRouter);
 app.use('/api/documents/:id/analytics', require('./routes/analytics'));
+app.use('/api/documents/:id/ai', aiRoutes.documentRouter);
+app.use('/api/ai', aiRoutes.statusRouter);
+app.use('/api/tutor', require('./routes/tutor'));
 app.use('/api/documents', require('./routes/documents'));
 app.use('/api/questions', questionsRoutes.questionRouter);
 app.use('/api', require('./routes/responses'));

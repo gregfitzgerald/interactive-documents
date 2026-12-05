@@ -25,24 +25,31 @@
   </div>
 
   <!-- Start -->
-  <div id="start-screen" class="center-screen hidden">
+  <div id="start-screen" class="center-screen start-screen hidden">
     <form id="start-form" class="card notice-card">
+      <span class="brand-mark start-mark"><i data-icon="logo" data-size="22"></i></span>
       <p class="eyebrow">Interactive reading</p>
       <h1 id="start-title"></h1>
       <p id="start-summary" class="start-summary"></p>
-      <p class="start-how">Read each page and answer the questions under it. Highlighted passages have a question about them. Required questions unlock the rest of the reading. Answers are final once submitted.</p>
+      <ul class="start-how">
+        <li><i data-icon="file"></i><span>Read a page at a time. Highlighted passages have a question about them.</span></li>
+        <li><i data-icon="lock"></i><span>Required questions unlock the rest of the reading. Answers are final once submitted.</span></li>
+        <li><i data-icon="star"></i><span>Earn points for every answer and build a streak with correct ones.</span></li>
+        <li id="start-tutor" class="hidden"><i data-icon="sparkles"></i><span>A tutor is on hand: ask it anything about the reading, or have it quiz you.</span></li>
+      </ul>
       <div class="field">
         <label for="student-name">Your name <span class="hint">(optional)</span></label>
         <input type="text" id="student-name" maxlength="80" autocomplete="name" placeholder="So your instructor can tell who you are" />
       </div>
       <div id="start-error" class="form-error hidden"></div>
-      <button type="submit" id="start-btn" class="btn btn-primary btn-full">Start reading</button>
+      <button type="submit" id="start-btn" class="btn btn-primary btn-lg btn-full">Start reading</button>
     </form>
   </div>
 
   <!-- Reader -->
   <div id="app" class="hidden">
     <header class="viewer-header">
+      <span class="brand-mark"><i data-icon="logo" data-size="18"></i></span>
       <h1 id="doc-title" class="doc-title"></h1>
       <div class="progress">
         <span id="progress-text" class="progress-text"></span>
@@ -50,13 +57,26 @@
           <div id="progress-bar" class="progress-fill"></div>
         </div>
       </div>
+      <div class="header-chips">
+        <span id="streak-chip" class="chip chip-streak hidden" title="Correct answers in a row"><i data-icon="flame"></i><span id="streak-count">0</span></span>
+        <button type="button" id="score-chip" class="chip chip-points" title="Your points and badges">
+          <i data-icon="star"></i><span id="points-count">0</span><span class="chip-unit">pts</span>
+          <span id="points-gain" class="points-gain" aria-hidden="true"></span>
+        </button>
+        <button type="button" id="btn-tutor" class="btn btn-ai hidden" aria-expanded="false" aria-controls="tutor">
+          <i data-icon="sparkles"></i><span class="btn-tutor-label">Tutor</span>
+        </button>
+      </div>
     </header>
 
     <main class="reader">
       <nav class="page-nav" aria-label="Pages">
-        <button id="btn-prev" class="btn" disabled>Previous</button>
-        <span id="page-indicator" class="page-indicator" aria-live="polite"></span>
-        <button id="btn-next" class="btn btn-primary" disabled>Next page</button>
+        <button id="btn-prev" class="btn" disabled><i data-icon="left"></i><span class="nav-label">Previous</span></button>
+        <div class="page-nav-center">
+          <span id="page-indicator" class="page-indicator" aria-live="polite"></span>
+          <button type="button" id="btn-listen" class="btn btn-ghost btn-sm hidden" aria-pressed="false"><i data-icon="volume"></i><span>Listen</span></button>
+        </div>
+        <button id="btn-next" class="btn btn-primary" disabled><span class="nav-label">Next page</span><i data-icon="right"></i></button>
       </nav>
 
       <div id="page-frame" class="page-frame">
@@ -65,6 +85,9 @@
           <div class="textLayer"></div>
           <div id="anchor-layer" class="anchor-layer"></div>
           <div id="page-veil" class="page-veil hidden"></div>
+          <div id="ask-pop" class="ask-pop hidden">
+            <button type="button" id="btn-ask" class="btn btn-ai btn-sm"><i data-icon="sparkles" data-size="14"></i>Ask the tutor</button>
+          </div>
         </div>
       </div>
       <p id="cut-hint" class="cut-hint hidden"></p>
@@ -74,16 +97,71 @@
       <div id="gate-hint" class="gate-hint hidden"></div>
 
       <section id="complete" class="card complete hidden">
+        <span class="complete-icon"><i data-icon="trophy" data-size="26"></i></span>
         <h2>You have finished this document</h2>
         <p id="complete-summary"></p>
+        <div id="complete-stats" class="complete-stats"></div>
+        <div id="complete-badges" class="badge-list"></div>
       </section>
 
       <nav class="page-nav page-nav-bottom" aria-label="Pages">
-        <button id="btn-prev-bottom" class="btn" disabled>Previous</button>
-        <button id="btn-next-bottom" class="btn btn-primary" disabled>Next page</button>
+        <button id="btn-prev-bottom" class="btn" disabled><i data-icon="left"></i>Previous</button>
+        <button id="btn-next-bottom" class="btn btn-primary" disabled>Next page<i data-icon="right"></i></button>
       </nav>
     </main>
+
+    <!-- Tutor -->
+    <aside id="tutor" class="tutor hidden" aria-label="Reading tutor">
+      <header class="tutor-head">
+        <span class="tutor-avatar"><i data-icon="sparkles" data-size="18"></i></span>
+        <div class="tutor-title">
+          <strong>Tutor</strong>
+          <small>Knows this reading and how you are doing</small>
+        </div>
+        <button type="button" id="tutor-close" class="modal-close" aria-label="Close the tutor"><i data-icon="x" data-size="18"></i></button>
+      </header>
+      <div id="tutor-check" class="tutor-check hidden"></div>
+      <div id="tutor-log" class="tutor-log" aria-live="polite"></div>
+      <div id="tutor-suggest" class="tutor-suggest">
+        <button type="button" class="suggest" data-say="Quiz me on this page.">Quiz me on this page</button>
+        <button type="button" class="suggest" data-say="Explain the main idea of this page in simple terms.">Explain this page simply</button>
+        <button type="button" class="suggest" data-say="How am I doing so far, and what should I review?">How am I doing?</button>
+      </div>
+      <form id="tutor-form" class="tutor-form">
+        <div id="tutor-selection" class="tutor-selection hidden">
+          <i data-icon="quote" data-size="14"></i>
+          <span id="tutor-selection-text"></span>
+          <button type="button" id="tutor-selection-clear" aria-label="Remove the selected passage"><i data-icon="x" data-size="14"></i></button>
+        </div>
+        <div class="tutor-compose">
+          <textarea id="tutor-input" rows="1" maxlength="2000" placeholder="Ask about the reading" aria-label="Message to the tutor"></textarea>
+          <button type="submit" id="tutor-send" class="btn btn-primary btn-icon" aria-label="Send"><i data-icon="send"></i></button>
+        </div>
+        <p class="tutor-fine">An AI tutor. It can be wrong; the reading has the last word.</p>
+      </form>
+    </aside>
   </div>
+
+  <!-- Points, badges, leaderboard -->
+  <div id="score-modal" class="modal-overlay hidden">
+    <div class="modal modal-score" role="dialog" aria-modal="true" aria-labelledby="score-title">
+      <div class="modal-header">
+        <h3 id="score-title">Your progress</h3>
+        <button type="button" class="modal-close" id="score-close" aria-label="Close"><i data-icon="x" data-size="18"></i></button>
+      </div>
+      <div id="score-stats" class="complete-stats"></div>
+      <h4 class="score-heading">Badges</h4>
+      <div id="score-badges" class="badge-list"></div>
+      <div id="leaderboard-wrap" class="hidden">
+        <h4 class="score-heading">Leaderboard</h4>
+        <ol id="leaderboard" class="leaderboard"></ol>
+      </div>
+      <p class="score-how">Correct answer 10 points, any answer at least 2, an open response 5, understanding confirmed by the tutor 10 more, a quick check 5.</p>
+    </div>
+  </div>
+
+  <canvas id="confetti" class="confetti hidden" aria-hidden="true"></canvas>
+  <div id="toast" class="toast hidden" role="status"></div>
 
   <script type="module" src="/viewer/viewer.js"></script>
 </body>

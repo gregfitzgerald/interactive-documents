@@ -65,6 +65,33 @@ db.exec(`
     UNIQUE(session_id, question_id)  -- one answer per question per session
   );
 
+  -- Tutor conversation, one thread per student session
+  CREATE TABLE IF NOT EXISTS tutor_messages (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id  INTEGER NOT NULL REFERENCES student_sessions(id) ON DELETE CASCADE,
+    role        TEXT NOT NULL CHECK(role IN ('user', 'assistant')),
+    kind        TEXT NOT NULL DEFAULT 'chat',  -- 'chat', or 'event' for a line the app wrote (an answer handed in, a quick check answered)
+    content     TEXT NOT NULL,
+    question_id INTEGER REFERENCES questions(id) ON DELETE SET NULL,  -- set while checking understanding of that question
+    quiz_id     INTEGER,
+    created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+
+  -- Quick-check questions the tutor asked
+  CREATE TABLE IF NOT EXISTS tutor_quizzes (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id    INTEGER NOT NULL REFERENCES student_sessions(id) ON DELETE CASCADE,
+    question      TEXT NOT NULL,
+    options       TEXT NOT NULL,   -- JSON array
+    correct_index INTEGER NOT NULL,
+    explanation   TEXT NOT NULL,
+    answer        INTEGER,         -- chosen option index; NULL until answered
+    created_at    DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_tutor_messages_session ON tutor_messages(session_id);
+  CREATE INDEX IF NOT EXISTS idx_tutor_quizzes_session  ON tutor_quizzes(session_id);
+
   -- ─── Indexes ────────────────────────────────────────────────────────────────
   CREATE INDEX IF NOT EXISTS idx_documents_educator    ON documents(educator_id);
   CREATE INDEX IF NOT EXISTS idx_documents_share_token ON documents(share_token);
@@ -91,6 +118,17 @@ if (!hasColumn('documents', 'columns')) {
 
 if (!hasColumn('questions', 'anchor')) {
   db.exec('ALTER TABLE questions ADD COLUMN anchor TEXT');
+}
+
+const additions = [
+  ['documents', 'tutor', 'INTEGER NOT NULL DEFAULT 1'],        // AI tutor offered to students
+  ['documents', 'leaderboard', 'INTEGER NOT NULL DEFAULT 0'],  // students see each other's points
+  ['questions', 'ai_check', 'INTEGER NOT NULL DEFAULT 0'],     // open question: tutor confirms understanding before the reading continues
+  ['responses', 'check_status', 'TEXT'],                       // NULL, 'pending', 'understood', or 'moved_on'
+  ['responses', 'check_note', 'TEXT'],                         // the tutor's one-line note for the educator
+];
+for (const [table, column, type] of additions) {
+  if (!hasColumn(table, column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
 }
 
 if (process.env.NODE_ENV !== 'test') {

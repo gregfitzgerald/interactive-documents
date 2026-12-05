@@ -66,6 +66,7 @@ The file holds `{"questions": [...]}` or a bare array, at most 200 questions.
 | `options` | multiple choice | 2 to 10 choices, each up to 500 characters. |
 | `correct_answer` | multiple choice | Index of the correct choice, counting from 0. For `open_text` it is an optional sample answer shown to the student after they submit. |
 | `is_required` | no | Defaults to `true`. A required question must be answered before the student can read further. |
+| `ai_check` | no | `open_text` only; defaults to `false`. When `true` and the document's tutor is on, the tutor talks with the student after they answer and the reading waits until it confirms they understood (or until three follow-ups have gone by). Give a `correct_answer` sample so the tutor knows what understanding looks like. |
 | `anchor` | no | Where on the page the question sits. Without it the question is about the whole page. |
 
 ## Anchors
@@ -80,6 +81,14 @@ There are two ways to give one:
 Questions on a page are shown in reading order: anchored ones first, then whole-page ones in file order. The order of the file does not matter for anchored questions; the server works it out from where each anchor is.
 
 Two-column pages are detected automatically. On one, reading order is anything above the columns, then the left column top to bottom, then the right column, then anything below. A required question in the left column holds back the rest of the left column and the whole right column; one in the right column holds back only what follows it there. `GET /api/documents/:id` reports a `zone` of `left`, `right`, or `full` for each anchored question and a `layouts` entry for each two-column page, which is a quick way to confirm the server read the page the way you expect. If it did not, set the layout with `PUT /api/documents/:id` and `{"columns": "one"}` or `"two"`.
+
+## Drafting with the server's own AI
+
+If the server has Anthropic credentials (see "AI features" in the README), it can draft questions itself: `POST /api/documents/:id/ai/questions` with `{"page_number": 1, "count": 3, "kind": "mixed"}` returns `{"drafts": [...]}` in the question format above, each with a quote anchor when the passage was found on the page. Nothing is stored; review the drafts and send the ones worth keeping to the import route. An agent writing questions itself does not need this.
+
+## Document settings
+
+`PUT /api/documents/:id` with any of `{"tutor": false}` (hide the tutor from students; tutor checks are then skipped) and `{"leaderboard": true}` (show students a leaderboard). The tutor is on by default and the leaderboard off.
 
 ## Practical notes
 
