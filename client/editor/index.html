@@ -119,8 +119,32 @@
             <span id="page-indicator" class="page-indicator"></span>
             <button id="btn-next" class="btn" disabled>Next</button>
           </nav>
+          <div class="anchor-bar">
+            <div class="seg" role="group" aria-label="What dragging on the page does">
+              <button type="button" id="tool-text" class="seg-btn active" aria-pressed="true">Select text</button>
+              <button type="button" id="tool-box" class="seg-btn" aria-pressed="false">Draw box</button>
+            </div>
+            <span id="anchor-hint" class="anchor-hint"></span>
+            <label class="columns-pick">Columns
+              <select id="columns-mode" title="How pages are read. On a two-column page a question in the left column holds back the rest of that column and the right column.">
+                <option value="auto">Detect</option>
+                <option value="one">One</option>
+                <option value="two">Two</option>
+              </select>
+            </label>
+            <button type="button" id="btn-cancel-reanchor" class="btn btn-sm hidden">Cancel</button>
+          </div>
           <div class="page-frame">
-            <canvas id="editor-canvas"></canvas>
+            <div id="editor-stage" class="page-stage">
+              <canvas id="editor-canvas"></canvas>
+              <div class="textLayer"></div>
+              <div id="column-guide" class="column-guide hidden" title="Column divide. Students read the left column first."></div>
+              <div id="anchor-layer" class="anchor-layer"></div>
+              <div id="draw-rect" class="draw-rect hidden"></div>
+              <div id="anchor-pop" class="anchor-pop hidden">
+                <button type="button" id="btn-anchor-add" class="btn btn-primary btn-sm">Add question here</button>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -130,7 +154,7 @@
               <h3 id="page-questions-title"></h3>
               <button id="btn-add-question" class="btn btn-primary btn-sm">Add question</button>
             </div>
-            <p class="side-note">Students see these under the page. Required questions hold the next page until answered.</p>
+            <p class="side-note">Select text or draw a box on the page to ask about that spot; a required question there holds back the rest of the page. "Add question" asks about the whole page.</p>
             <div id="page-questions" class="question-list"></div>
           </section>
 
@@ -185,6 +209,11 @@
         </div>
       </div>
 
+      <div class="anchor-row">
+        <span id="q-anchor-text" class="anchor-row-text"></span>
+        <button type="button" id="btn-q-anchor-remove" class="btn btn-sm">Remove anchor</button>
+      </div>
+
       <div class="field">
         <label for="q-text">Question</label>
         <textarea id="q-text" rows="3" maxlength="2000" required></textarea>
@@ -203,7 +232,7 @@
 
       <label class="check-row">
         <input type="checkbox" id="q-required" checked />
-        <span>Required <span class="hint">-- students must answer before the next page opens</span></span>
+        <span>Required <span class="hint">-- students must answer before they can read further</span></span>
       </label>
 
       <div id="q-error" class="form-error hidden" role="alert"></div>

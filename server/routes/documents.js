@@ -7,6 +7,8 @@ const db = require('../db');
 const config = require('../config');
 const { requireAuth } = require('../auth');
 const { serializeDocument, serializeQuestion, serializeStudentQuestion } = require('../serialize');
+const { getPages } = require('../pdftext');
+const { layoutsFor, inReadingOrder } = require('../layout');
 
 const router = express.Router();
 
@@ -55,6 +57,9 @@ function validateTitle(title) {
 }
 
 /** Loads the document named by :id if the signed-in educator owns it. */
+/** Express 4 does not catch rejections from async handlers. */
+const wrap = handler => (req, res, next) => handler(req, res).catch(next);
+
 function loadOwnedDocument(req, res, next) {
   const docId = Number(req.params.id);
   if (!Number.isInteger(docId)) return res.status(400).json({ error: 'Invalid document id' });
@@ -130,43 +135,85 @@ function loadSharedDocument(req, res, next) {
   next();
 }
 
-router.get('/share/:token', loadSharedDocument, (req, res) => {
+router.get('/share/:token', loadSharedDocument, wrap(async (req, res) => {
   const questions = db.prepare(
     'SELECT * FROM questions WHERE document_id = ? ORDER BY page_number, position, id'
   ).all(req.doc.id);
+  const layouts = await layoutsFor(req.doc);
 
   res.json({
     document: { title: req.doc.title, share_token: req.doc.share_token },
-    questions: questions.map(serializeStudentQuestion),
+    questions: inReadingOrder(questions, layouts).map(serializeStudentQuestion),
+    layouts: Object.fromEntries(layouts),
   });
-});
+}));
 
 router.get('/share/:token/pdf', loadSharedDocument, (req, res) => sendPdf(res, req.doc));
 
 // ─── Educator routes, addressed by document id ────────────────────────────────
 
-router.get('/:id', requireAuth, loadOwnedDocument, (req, res) => {
+router.get('/:id', requireAuth, loadOwnedDocument, wrap(async (req, res) => {
   const questions = db.prepare(
     `SELECT q.*, (SELECT COUNT(*) FROM responses r WHERE r.question_id = q.id) AS response_count
      FROM questions q
      WHERE q.document_id = ?
      ORDER BY q.page_number, q.position, q.id`
   ).all(req.doc.id);
+  const layouts = await layoutsFor(req.doc);
 
   res.json({
     document: serializeDocument(req.doc),
-    questions: questions.map(serializeQuestion),
+    questions: inReadingOrder(questions, layouts).map(serializeQuestion),
+    layouts: Object.fromEntries(layouts), // two-column pages, by page number
   });
-});
+}));
 
 router.get('/:id/pdf', requireAuth, loadOwnedDocument, (req, res) => sendPdf(res, req.doc));
 
-router.put('/:id', requireAuth, loadOwnedDocument, (req, res) => {
-  const { title, error } = validateTitle(req.body.title);
-  if (error) return res.status(400).json({ error });
+// The text of each page, for scripts and AI agents writing questions. ?page=N for one page.
+router.get('/:id/text', requireAuth, loadOwnedDocument, async (req, res, next) => {
+  try {
+    let pages;
+    try {
+      pages = await getPages(path.join(config.uploadDir, req.doc.filename));
+    } catch {
+      return res.status(422).json({ error: 'The text of this PDF could not be read' });
+    }
 
-  db.prepare('UPDATE documents SET title = ? WHERE id = ?').run(title, req.doc.id);
-  res.json(serializeDocument({ ...req.doc, title }));
+    let selected = pages;
+    if (req.query.page !== undefined) {
+      const page = pages[Number(req.query.page) - 1];
+      if (!page) return res.status(400).json({ error: `page must be between 1 and ${pages.length}` });
+      selected = [page];
+    }
+    res.json({
+      document_id: req.doc.id,
+      page_count: pages.length,
+      pages: selected.map(p => ({ page_number: p.page_number, text: p.text })),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Body: title and/or columns ('auto', 'one', 'two').
+router.put('/:id', requireAuth, loadOwnedDocument, (req, res) => {
+  let { title, columns } = req.doc;
+
+  if (req.body.title !== undefined || req.body.columns === undefined) {
+    const checked = validateTitle(req.body.title);
+    if (checked.error) return res.status(400).json({ error: checked.error });
+    title = checked.title;
+  }
+  if (req.body.columns !== undefined) {
+    if (!['auto', 'one', 'two'].includes(req.body.columns)) {
+      return res.status(400).json({ error: 'columns must be "auto", "one", or "two"' });
+    }
+    columns = req.body.columns;
+  }
+
+  db.prepare('UPDATE documents SET title = ?, columns = ? WHERE id = ?').run(title, columns, req.doc.id);
+  res.json(serializeDocument({ ...req.doc, title, columns }));
 });
 
 router.delete('/:id', requireAuth, loadOwnedDocument, (req, res) => {

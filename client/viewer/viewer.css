@@ -70,6 +70,32 @@
 
 .page-nav-bottom { margin-top: 1.5rem; margin-bottom: 0; }
 
+/* A page held back at an unanswered question: it ends in a soft edge. */
+.page-frame { position: relative; transition: max-height .35s ease; }
+.page-frame.is-cut { border-bottom-style: dashed; border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.page-frame.is-cut::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 10px;
+  background: linear-gradient(to bottom, rgba(255, 255, 255, 0), var(--surface));
+  pointer-events: none;
+}
+.page-veil {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  padding: .6rem .5rem;
+  border-left: 1px dashed var(--line);
+  border-top: 1px dashed var(--line);
+  background: repeating-linear-gradient(135deg, var(--surface), var(--surface) 10px, var(--line-soft) 10px, var(--line-soft) 20px);
+  color: var(--ink-soft);
+  font-size: .8rem;
+  font-weight: 600;
+  text-align: center;
+}
+.cut-hint { margin-top: .5rem; color: var(--ink-soft); font-size: .85rem; text-align: center; }
+
 /* ─── Questions ───────────────────────────────────────────────────────────── */
 .questions { display: flex; flex-direction: column; gap: 1rem; margin-top: 1.25rem; }
 .questions:empty { display: none; }

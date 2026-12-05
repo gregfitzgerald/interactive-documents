@@ -25,6 +25,7 @@ db.exec(`
     title        TEXT NOT NULL,
     filename     TEXT NOT NULL,
     share_token  TEXT UNIQUE NOT NULL,
+    columns      TEXT NOT NULL DEFAULT 'auto',  -- page layout: 'auto' (detect), 'one', or 'two'
     created_at   DATETIME DEFAULT CURRENT_TIMESTAMP
   );
 
@@ -39,6 +40,7 @@ db.exec(`
     correct_answer TEXT,    -- MC: index into options, as a string; open_text: optional model answer
     is_required    INTEGER NOT NULL DEFAULT 1,  -- 1 = gates progress
     position       INTEGER NOT NULL,            -- order within page
+    anchor         TEXT,    -- JSON { rects, quote? } locating the question on its page; NULL = whole page
     created_at     DATETIME DEFAULT CURRENT_TIMESTAMP
   );
 
@@ -81,6 +83,14 @@ function hasColumn(table, column) {
 
 if (!hasColumn('student_sessions', 'student_name')) {
   db.exec('ALTER TABLE student_sessions ADD COLUMN student_name TEXT');
+}
+
+if (!hasColumn('documents', 'columns')) {
+  db.exec("ALTER TABLE documents ADD COLUMN columns TEXT NOT NULL DEFAULT 'auto'");
+}
+
+if (!hasColumn('questions', 'anchor')) {
+  db.exec('ALTER TABLE questions ADD COLUMN anchor TEXT');
 }
 
 if (process.env.NODE_ENV !== 'test') {

@@ -1,18 +1,22 @@
 /**
  * Questions API (educator only)
  *
- * POST   /api/documents/:id/questions   create a question on a document
- * PUT    /api/questions/:id             update a question (any subset of fields)
- * DELETE /api/questions/:id             delete a question
+ * POST   /api/documents/:id/questions          create a question on a document
+ * POST   /api/documents/:id/questions/import   create many at once, all or nothing
+ * PUT    /api/questions/:id                    update a question (any subset of fields)
+ * DELETE /api/questions/:id                    delete a question
  *
- * Two routers because the create route hangs off a document and the other two
+ * Two routers because the create routes hang off a document and the other two
  * are addressed by question id.
  */
 
+const path = require('path');
 const express = require('express');
 const db = require('../db');
+const { uploadDir } = require('../config');
 const { requireAuth } = require('../auth');
 const { serializeQuestion } = require('../serialize');
+const { getPages, findQuote } = require('../pdftext');
 
 const documentRouter = express.Router({ mergeParams: true });
 const questionRouter = express.Router();
@@ -21,6 +25,9 @@ const QUESTION_TYPES = ['multiple_choice', 'open_text'];
 const MAX_QUESTION_LENGTH = 2000;
 const MAX_OPTION_LENGTH = 500;
 const MAX_OPTIONS = 10;
+const MAX_ANCHOR_RECTS = 50;
+const MAX_QUOTE_LENGTH = 1000;
+const MAX_IMPORT = 200;
 
 // ─── Validation ────────────────────────────────────────────────────────────────
 
@@ -91,11 +98,77 @@ function validateQuestion(input) {
   return { data };
 }
 
+// ─── Anchors ───────────────────────────────────────────────────────────────────
+
+const round = n => Math.round(n * 10000) / 10000;
+
+/**
+ * An anchor places a question on its page: `rects` in page fractions (0..1,
+ * origin top left) and, when it marks a passage, the quoted text. A caller may
+ * send only `quote`; the rects are then found by searching the page's text.
+ * Returns { anchor } (a JSON string or null) or { error }.
+ */
+async function resolveAnchor(input, pages, pageNumber) {
+  if (input === undefined || input === null) return { anchor: null };
+  if (typeof input !== 'object' || Array.isArray(input)) return { error: 'anchor must be an object or null' };
+
+  let quote = null;
+  if (input.quote !== undefined && input.quote !== null) {
+    if (typeof input.quote !== 'string' || !input.quote.trim()) return { error: 'anchor.quote must be non-empty text' };
+    quote = input.quote.trim().replace(/\s+/g, ' ').slice(0, MAX_QUOTE_LENGTH);
+  }
+
+  let rects = input.rects;
+  if (rects === undefined) {
+    if (!quote) return { error: 'anchor needs rects or a quote' };
+    const loaded = await pages();
+    if (!loaded) return { error: 'the text of this PDF could not be read, so a quote cannot be located; send anchor.rects instead' };
+    const page = loaded[pageNumber - 1];
+    const occurrence = input.occurrence === undefined ? 0 : Number(input.occurrence);
+    if (!Number.isInteger(occurrence) || occurrence < 0) return { error: 'anchor.occurrence must be a non-negative integer' };
+    rects = page && findQuote(page, quote, occurrence);
+    if (!rects) {
+      return { error: `anchor.quote was not found on page ${pageNumber}${occurrence ? ` (occurrence ${occurrence})` : ''}; quote the page text exactly` };
+    }
+  }
+
+  if (!Array.isArray(rects) || rects.length === 0 || rects.length > MAX_ANCHOR_RECTS) {
+    return { error: `anchor.rects must be an array of 1 to ${MAX_ANCHOR_RECTS} rectangles` };
+  }
+  const clean = [];
+  for (const r of rects) {
+    const ok = r && [r.x, r.y, r.w, r.h].every(n => typeof n === 'number' && Number.isFinite(n))
+      && r.x >= 0 && r.y >= 0 && r.w > 0 && r.h > 0 && r.x + r.w <= 1.0001 && r.y + r.h <= 1.0001;
+    if (!ok) return { error: 'each anchor rect needs x, y, w, h as fractions of the page between 0 and 1' };
+    clean.push({ x: round(r.x), y: round(r.y), w: round(r.w), h: round(r.h) });
+  }
+  return { anchor: JSON.stringify(quote ? { rects: clean, quote } : { rects: clean }) };
+}
+
+/** Lazily loads a document's page text once per request; null when unreadable. */
+function pageLoader(filename) {
+  let loaded;
+  return () => (loaded ??= getPages(path.join(uploadDir, filename)).catch(() => null));
+}
+
+/** Validates a whole question including its anchor. Returns { data } or { error }. */
+async function prepareQuestion(input, pages, pageCount) {
+  const { data, error } = validateQuestion(input);
+  if (error) return { error };
+  if (pageCount && data.page_number > pageCount) {
+    return { error: `page_number ${data.page_number} is past the last page (${pageCount})` };
+  }
+  const resolved = await resolveAnchor(input.anchor, pages, data.page_number);
+  if (resolved.error) return { error: resolved.error };
+  data.anchor = resolved.anchor;
+  return { data };
+}
+
 // ─── Helpers ───────────────────────────────────────────────────────────────────
 
 function getOwnedQuestion(questionId, educatorId) {
   return db.prepare(
-    `SELECT q.*
+    `SELECT q.*, d.filename
      FROM questions q
      JOIN documents d ON d.id = q.document_id
      WHERE q.id = ? AND d.educator_id = ?`
@@ -116,40 +189,97 @@ function nextPosition(documentId, pageNumber) {
   return row.max === null ? 1 : row.max + 1;
 }
 
+const insertQuestion = db.prepare(
+  `INSERT INTO questions
+     (document_id, page_number, question_type, question_text, options, correct_answer, is_required, position, anchor)
+   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+);
+
+function getOwnedDocument(req, res) {
+  const documentId = Number(req.params.id);
+  if (!Number.isInteger(documentId)) {
+    res.status(400).json({ error: 'Invalid document id' });
+    return null;
+  }
+  const doc = db.prepare('SELECT id, filename FROM documents WHERE id = ? AND educator_id = ?')
+    .get(documentId, req.educator.id);
+  if (!doc) res.status(404).json({ error: 'Document not found' });
+  return doc || null;
+}
+
+/** Express 4 does not catch rejections from async handlers. */
+const wrap = handler => (req, res, next) => handler(req, res).catch(next);
+
 // ─── POST /api/documents/:id/questions ────────────────────────────────────────
 
-documentRouter.post('/', requireAuth, (req, res) => {
-  const documentId = Number(req.params.id);
-  if (!Number.isInteger(documentId)) return res.status(400).json({ error: 'Invalid document id' });
+documentRouter.post('/', requireAuth, wrap(async (req, res) => {
+  const doc = getOwnedDocument(req, res);
+  if (!doc) return;
 
-  const doc = db.prepare('SELECT id FROM documents WHERE id = ? AND educator_id = ?')
-    .get(documentId, req.educator.id);
-  if (!doc) return res.status(404).json({ error: 'Document not found' });
-
-  const { data, error } = validateQuestion(req.body);
+  const { data, error } = await prepareQuestion(req.body, pageLoader(doc.filename));
   if (error) return res.status(400).json({ error });
 
-  const result = db.prepare(
-    `INSERT INTO questions
-       (document_id, page_number, question_type, question_text, options, correct_answer, is_required, position)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    documentId,
-    data.page_number,
-    data.question_type,
-    data.question_text,
-    data.options,
-    data.correct_answer,
-    data.is_required,
-    data.position ?? nextPosition(documentId, data.page_number)
+  const result = insertQuestion.run(
+    doc.id, data.page_number, data.question_type, data.question_text, data.options,
+    data.correct_answer, data.is_required,
+    data.position ?? nextPosition(doc.id, data.page_number), data.anchor
   );
 
   res.status(201).json(getQuestionForEducator(result.lastInsertRowid));
-});
+}));
+
+// ─── POST /api/documents/:id/questions/import ─────────────────────────────────
+// Body: { questions: [...], replace?: boolean, dry_run?: boolean }
+// Every question is checked first; nothing is stored unless all of them pass.
+
+documentRouter.post('/import', requireAuth, wrap(async (req, res) => {
+  const doc = getOwnedDocument(req, res);
+  if (!doc) return;
+
+  const { questions, replace = false, dry_run: dryRun = false } = req.body;
+  if (!Array.isArray(questions) || questions.length === 0 || questions.length > MAX_IMPORT) {
+    return res.status(400).json({ error: `questions must be an array of 1 to ${MAX_IMPORT} questions` });
+  }
+
+  const pages = pageLoader(doc.filename);
+  const pageCount = (await pages())?.length;
+
+  const prepared = [];
+  const errors = [];
+  for (const [index, input] of questions.entries()) {
+    const { data, error } = input && typeof input === 'object'
+      ? await prepareQuestion(input, pages, pageCount)
+      : { error: 'each question must be an object' };
+    if (error) errors.push({ index, error });
+    else prepared.push(data);
+  }
+  if (errors.length) {
+    return res.status(400).json({
+      error: `${errors.length} of ${questions.length} questions are invalid; nothing was imported`,
+      errors,
+    });
+  }
+  if (dryRun) return res.json({ valid: true, count: prepared.length });
+
+  const ids = db.transaction(() => {
+    if (replace) db.prepare('DELETE FROM questions WHERE document_id = ?').run(doc.id);
+    const next = new Map(); // page -> next free position
+    return prepared.map(data => {
+      const position = next.get(data.page_number) ?? nextPosition(doc.id, data.page_number);
+      next.set(data.page_number, position + 1);
+      return insertQuestion.run(
+        doc.id, data.page_number, data.question_type, data.question_text, data.options,
+        data.correct_answer, data.is_required, position, data.anchor
+      ).lastInsertRowid;
+    });
+  })();
+
+  res.status(201).json({ created: ids.length, questions: ids.map(getQuestionForEducator) });
+}));
 
 // ─── PUT /api/questions/:id ────────────────────────────────────────────────────
 
-questionRouter.put('/:id', requireAuth, (req, res) => {
+questionRouter.put('/:id', requireAuth, wrap(async (req, res) => {
   const questionId = Number(req.params.id);
   if (!Number.isInteger(questionId)) return res.status(400).json({ error: 'Invalid question id' });
 
@@ -161,23 +291,26 @@ questionRouter.put('/:id', requireAuth, (req, res) => {
   const merged = {
     ...existing,
     options: existing.options ? JSON.parse(existing.options) : null,
+    anchor: existing.anchor ? JSON.parse(existing.anchor) : null,
     ...req.body,
   };
   const switchedType = merged.question_type !== existing.question_type;
   if (switchedType && req.body.correct_answer === undefined) merged.correct_answer = null;
+  // An anchor belongs to one page; moving the question without a new anchor drops it.
+  if (req.body.anchor === undefined && Number(merged.page_number) !== existing.page_number) merged.anchor = null;
 
-  const { data, error } = validateQuestion(merged);
+  const { data, error } = await prepareQuestion(merged, pageLoader(existing.filename));
   if (error) return res.status(400).json({ error });
 
   db.transaction(() => {
     db.prepare(
       `UPDATE questions
        SET page_number = ?, question_type = ?, question_text = ?, options = ?,
-           correct_answer = ?, is_required = ?, position = ?
+           correct_answer = ?, is_required = ?, position = ?, anchor = ?
        WHERE id = ?`
     ).run(
       data.page_number, data.question_type, data.question_text, data.options,
-      data.correct_answer, data.is_required, data.position, questionId
+      data.correct_answer, data.is_required, data.position, data.anchor, questionId
     );
 
     if (switchedType) {
@@ -192,7 +325,7 @@ questionRouter.put('/:id', requireAuth, (req, res) => {
   })();
 
   res.json(getQuestionForEducator(questionId));
-});
+}));
 
 // ─── DELETE /api/questions/:id ─────────────────────────────────────────────────
 

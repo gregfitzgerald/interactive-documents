@@ -7,6 +7,7 @@
 //   #/doc/:id/analytics      analytics
 
 import { loadPdf, createPageRenderer, onResizeEnd } from '/shared/pdf.js';
+import { drawAnchors, setActiveAnchor, selectionAnchor, clampRect, flash, excerpt } from '/shared/anchors.js';
 
 const LS_TOKEN = 'idoc_educator_jwt';
 const LS_EMAIL = 'idoc_educator_email';
@@ -18,15 +19,21 @@ const state = {
   token: localStorage.getItem(LS_TOKEN),
   email: localStorage.getItem(LS_EMAIL),
   doc: null,         // document open in the editor
-  questions: [],     // its questions, ordered by page then position
+  questions: [],     // its questions, in reading order, as the server sends them
+  layouts: {},       // page number -> { split, top, bottom } for two-column pages
   pdf: null,
   page: 1,
   totalPages: 0,
   editingId: null,   // question open in the dialog, or null for a new one
+  dialogAnchor: null, // anchor of the question in the dialog
+  tool: 'text',      // what dragging on the page does: 'text' selects, 'box' draws
+  pending: null,     // anchor just selected or drawn, not yet attached to a question
+  reanchorId: null,  // question waiting to be placed by the next selection or box
   analyticsId: null,
 };
 
-const renderCanvas = createPageRenderer($('editor-canvas'));
+const stage = $('editor-stage');
+const renderCanvas = createPageRenderer(stage);
 
 // ─── Small helpers ─────────────────────────────────────────────────────────────
 
@@ -371,6 +378,7 @@ async function openEditor(id) {
 
     state.doc = data.document;
     state.questions = data.questions;
+    state.layouts = data.layouts;
     state.pdf = pdf;
     state.totalPages = pdf.numPages;
     state.page = 1;
@@ -390,12 +398,14 @@ function renderDocumentHeader() {
   $('link-preview').href = shareUrl(state.doc.share_token);
   $('link-analytics').href = `#/doc/${state.doc.id}/analytics`;
   $('share-url').value = shareUrl(state.doc.share_token);
+  $('columns-mode').value = state.doc.columns;
 }
 
 async function refreshQuestions() {
   const data = await api('GET', `/api/documents/${state.doc.id}`);
   state.doc = data.document;
   state.questions = data.questions;
+  state.layouts = data.layouts;
   renderDocumentHeader();
   renderQuestions();
 }
@@ -405,6 +415,8 @@ function goToPage(page) {
   $('page-indicator').textContent = `Page ${state.page} of ${state.totalPages}`;
   $('btn-prev').disabled = state.page <= 1;
   $('btn-next').disabled = state.page >= state.totalPages;
+  window.getSelection()?.removeAllRanges();
+  clearPending();
   renderCanvas(state.pdf, state.page).catch(console.error);
   renderQuestions();
 }
@@ -418,6 +430,24 @@ function renderQuestions() {
   $('page-questions').replaceChildren(...(here.length
     ? here.map((q, index) => buildQuestionCard(q, index, here))
     : [h('p', { class: 'empty' }, 'No questions on this page.')]));
+
+  drawAnchors(
+    $('anchor-layer'),
+    here.filter(q => q.anchor).map(q => ({ id: q.id, label: String(here.indexOf(q) + 1), anchor: q.anchor })),
+    id => {
+      const card = $('page-questions').querySelector(`[data-question-id="${id}"]`);
+      if (card) flash(card);
+    },
+  );
+  updateAnchorHint();
+
+  // Show where a two-column page divides.
+  const layout = state.layouts[state.page];
+  const guide = $('column-guide');
+  guide.classList.toggle('hidden', !layout);
+  if (layout) {
+    Object.assign(guide.style, { left: pct(layout.split), top: pct(layout.top), height: pct(layout.bottom - layout.top) });
+  }
 
   // Outline of the whole document
   $('outline-title').textContent = `All questions (${state.questions.length})`;
@@ -444,17 +474,30 @@ function buildQuestionCard(q, index, siblings) {
         option, i === q.correct_answer && h('span', { class: 'q-key' }, 'correct'))))
     : q.correct_answer && h('p', { class: 'q-model' }, h('span', { class: 'q-key' }, 'Sample answer'), ' ', q.correct_answer);
 
-  return h('article', { class: 'q-card' },
+  // Anchored questions follow the page from top to bottom; only whole-page
+  // questions, which come after them, have an order to arrange by hand.
+  const loose = siblings.filter(x => !x.anchor);
+  const looseIndex = loose.indexOf(q);
+
+  return h('article', {
+    class: 'q-card',
+    'data-question-id': q.id,
+    onpointerenter: () => setActiveAnchor($('anchor-layer'), q.id),
+    onpointerleave: () => setActiveAnchor($('anchor-layer'), null),
+  },
     h('div', { class: 'q-tags' },
+      h('span', { class: q.anchor ? 'q-number' : 'q-number is-page', title: q.anchor ? 'Marked on the page with this number' : 'About the whole page' }, String(index + 1)),
       h('span', { class: 'tag tag-accent' }, typeLabel(q.question_type)),
       h('span', { class: q.is_required ? 'tag tag-warn' : 'tag' }, q.is_required ? 'Required' : 'Optional'),
       q.response_count > 0 && h('span', { class: 'tag tag-good' }, plural(q.response_count, 'response')),
     ),
+    q.anchor?.quote && h('p', { class: 'q-quote' }, excerpt(q.anchor.quote)),
     h('p', { class: 'q-text' }, q.question_text),
     body,
     h('div', { class: 'q-actions' },
-      h('button', { class: 'btn btn-sm', disabled: index === 0, 'aria-label': 'Move up', onclick: () => moveQuestion(siblings, index, -1) }, 'Up'),
-      h('button', { class: 'btn btn-sm', disabled: index === siblings.length - 1, 'aria-label': 'Move down', onclick: () => moveQuestion(siblings, index, 1) }, 'Down'),
+      !q.anchor && loose.length > 1 && h('button', { class: 'btn btn-sm', disabled: looseIndex === 0, 'aria-label': 'Move up', onclick: () => moveQuestion(loose, looseIndex, -1) }, 'Up'),
+      !q.anchor && loose.length > 1 && h('button', { class: 'btn btn-sm', disabled: looseIndex === loose.length - 1, 'aria-label': 'Move down', onclick: () => moveQuestion(loose, looseIndex, 1) }, 'Down'),
+      h('button', { class: 'btn btn-sm', onclick: () => startReanchor(q) }, q.anchor ? 'Move anchor' : 'Place on page'),
       h('span', { class: 'spacer' }),
       h('button', { class: 'btn btn-sm', onclick: () => openQuestionDialog(q) }, 'Edit'),
       h('button', { class: 'btn btn-sm btn-danger', onclick: () => deleteQuestion(q) }, 'Delete'),
@@ -496,10 +539,171 @@ async function deleteQuestion(q) {
   }
 }
 
+// ─── Placing questions on the page ─────────────────────────────────────────────
+// Selecting text or drawing a box produces a pending anchor. It becomes a new
+// question through the "Add question here" button, or the new place of an
+// existing question when one is waiting to be placed.
+
+const pct = n => `${(n * 100).toFixed(3)}%`;
+
+function setTool(tool) {
+  state.tool = tool;
+  for (const name of ['text', 'box']) {
+    $(`tool-${name}`).classList.toggle('active', name === tool);
+    $(`tool-${name}`).setAttribute('aria-pressed', String(name === tool));
+  }
+  stage.classList.toggle('tool-box', tool === 'box');
+  window.getSelection()?.removeAllRanges();
+  clearPending();
+  updateAnchorHint();
+}
+
+function updateAnchorHint() {
+  const waiting = state.questions.find(q => q.id === state.reanchorId);
+  const how = state.tool === 'text' ? 'Select a passage on the page' : 'Drag a box on the page';
+  $('anchor-hint').textContent = waiting
+    ? `${how} to place "${excerpt(waiting.question_text, 50)}".`
+    : `${how}, then add a question about it.`;
+  document.querySelector('.anchor-bar').classList.toggle('is-reanchor', Boolean(waiting));
+  $('btn-cancel-reanchor').classList.toggle('hidden', !waiting);
+}
+
+function clearPending() {
+  state.pending = null;
+  $('anchor-pop').classList.add('hidden');
+  $('draw-rect').classList.add('hidden');
+}
+
+function setPending(anchor) {
+  state.pending = anchor;
+  if (state.reanchorId) return placeWaitingQuestion(anchor);
+
+  const last = anchor.rects[anchor.rects.length - 1];
+  const pop = $('anchor-pop');
+  pop.style.left = pct(Math.min(0.85, Math.max(0.15, last.x + last.w / 2)));
+  pop.style.top = pct(last.y + last.h);
+  pop.classList.remove('hidden');
+}
+
+function startReanchor(q) {
+  state.reanchorId = q.id;
+  window.getSelection()?.removeAllRanges();
+  clearPending();
+  updateAnchorHint();
+  flash(document.querySelector('.anchor-bar'));
+}
+
+function cancelReanchor() {
+  state.reanchorId = null;
+  updateAnchorHint();
+}
+
+async function placeWaitingQuestion(anchor) {
+  const id = state.reanchorId;
+  state.reanchorId = null;
+  try {
+    await api('PUT', `/api/questions/${id}`, { anchor, page_number: state.page });
+    toast('Question placed.');
+  } catch (err) {
+    toast(err.message);
+  }
+  window.getSelection()?.removeAllRanges();
+  clearPending();
+  await refreshQuestions().catch(err => toast(err.message));
+}
+
+function initAnchorTools() {
+  $('tool-text').addEventListener('click', () => setTool('text'));
+  $('tool-box').addEventListener('click', () => setTool('box'));
+  $('btn-cancel-reanchor').addEventListener('click', cancelReanchor);
+  $('columns-mode').addEventListener('change', async (e) => {
+    try {
+      await api('PUT', `/api/documents/${state.doc.id}`, { columns: e.target.value });
+      await refreshQuestions();
+    } catch (err) {
+      toast(err.message);
+      e.target.value = state.doc.columns;
+    }
+  });
+
+  const pop = $('anchor-pop');
+  pop.addEventListener('pointerdown', e => e.stopPropagation());
+  pop.addEventListener('mousedown', e => e.preventDefault()); // keep the text selected
+  $('btn-anchor-add').addEventListener('click', () => openQuestionDialog(null, state.pending));
+
+  const editorActive = () => !$('view-editor').classList.contains('hidden')
+    && $('question-modal').classList.contains('hidden')
+    && $('dialog-modal').classList.contains('hidden');
+
+  // Text: pick up the selection once the pointer is released (or, for touch
+  // handles and the keyboard, once it has stopped changing).
+  let pointerDown = false;
+  let settle;
+  const readSelection = () => {
+    if (state.tool !== 'text' || pointerDown || !editorActive()) return;
+    const anchor = selectionAnchor(stage);
+    if (anchor) setPending(anchor);
+    else if (state.pending?.quote) clearPending();
+  };
+  document.addEventListener('pointerdown', () => { pointerDown = true; });
+  document.addEventListener('pointerup', () => { pointerDown = false; setTimeout(readSelection, 0); });
+  document.addEventListener('selectionchange', () => {
+    clearTimeout(settle);
+    settle = setTimeout(readSelection, 350);
+  });
+
+  // Box: drag out a rectangle.
+  const box = $('draw-rect');
+  let origin = null;
+  const pointAt = (e) => {
+    const r = stage.getBoundingClientRect();
+    return {
+      x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)),
+      y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)),
+    };
+  };
+  const rectTo = (p) => ({
+    x: Math.min(origin.x, p.x), y: Math.min(origin.y, p.y),
+    w: Math.abs(p.x - origin.x), h: Math.abs(p.y - origin.y),
+  });
+
+  stage.addEventListener('pointerdown', (e) => {
+    if (state.tool !== 'box' || e.button !== 0 || e.target.closest('.anchor-badge')) return;
+    e.preventDefault();
+    clearPending();
+    origin = pointAt(e);
+    stage.setPointerCapture(e.pointerId);
+  });
+  stage.addEventListener('pointermove', (e) => {
+    if (!origin) return;
+    const r = rectTo(pointAt(e));
+    Object.assign(box.style, { left: pct(r.x), top: pct(r.y), width: pct(r.w), height: pct(r.h) });
+    box.classList.remove('hidden');
+  });
+  const finish = (e) => {
+    if (!origin) return;
+    const r = clampRect(rectTo(pointAt(e)));
+    origin = null;
+    // A click or a sliver is not a region.
+    if (r && r.w > 0.015 && r.h > 0.01) setPending({ rects: [r] });
+    else clearPending();
+  };
+  stage.addEventListener('pointerup', finish);
+  stage.addEventListener('pointercancel', () => { origin = null; clearPending(); });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !editorActive()) return;
+    if (state.reanchorId) cancelReanchor();
+    window.getSelection()?.removeAllRanges();
+    clearPending();
+  });
+}
+
 function initEditor() {
   $('btn-prev').addEventListener('click', () => goToPage(state.page - 1));
   $('btn-next').addEventListener('click', () => goToPage(state.page + 1));
-  $('btn-add-question').addEventListener('click', () => openQuestionDialog(null));
+  $('btn-add-question').addEventListener('click', () => openQuestionDialog(null, state.pending));
+  initAnchorTools();
 
   onResizeEnd(() => {
     if (state.pdf && !$('view-editor').classList.contains('hidden')) {
@@ -592,8 +796,22 @@ function syncQuestionType() {
   $('open-section').classList.toggle('hidden', mc);
 }
 
-function openQuestionDialog(q) {
+function renderDialogAnchor() {
+  const anchor = state.dialogAnchor;
+  $('q-anchor-text').textContent = !anchor
+    ? 'Not placed on the page: this question is about the whole page.'
+    : anchor.quote
+      ? `About the passage: "${excerpt(anchor.quote, 140)}"`
+      : 'About a boxed area of the page.';
+  $('btn-q-anchor-remove').classList.toggle('hidden', !anchor);
+  // A placed question lives on the page its anchor is on.
+  $('q-page').disabled = Boolean(anchor);
+}
+
+/** @param q question to edit, or null for a new one placed at `anchor` (optional). */
+function openQuestionDialog(q, anchor = null) {
   state.editingId = q ? q.id : null;
+  state.dialogAnchor = q ? q.anchor : anchor;
   $('form-question').reset();
   $('options-list').replaceChildren();
   setError($('q-error'), '');
@@ -613,6 +831,7 @@ function openQuestionDialog(q) {
     addOptionRow();
   }
   syncQuestionType();
+  renderDialogAnchor();
 
   const warning = $('q-warning');
   warning.classList.toggle('hidden', !(q && q.response_count > 0));
@@ -636,6 +855,7 @@ function readQuestionDialog() {
     question_text: $('q-text').value.trim(),
     page_number: Number($('q-page').value),
     is_required: $('q-required').checked,
+    anchor: state.dialogAnchor,
   };
 
   if (!payload.question_text) throw new Error('Write the question.');
@@ -670,6 +890,10 @@ function initQuestionDialog() {
   const modal = $('question-modal');
 
   $('q-type').addEventListener('change', syncQuestionType);
+  $('btn-q-anchor-remove').addEventListener('click', () => {
+    state.dialogAnchor = null;
+    renderDialogAnchor();
+  });
   $('btn-add-option').addEventListener('click', () => addOptionRow()?.querySelector('.option-input').focus());
   modal.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', closeQuestionDialog));
   document.addEventListener('keydown', (e) => {
@@ -695,6 +919,8 @@ function initQuestionDialog() {
         ? api('PUT', `/api/questions/${editing}`, payload)
         : api('POST', `/api/documents/${state.doc.id}/questions`, payload)));
       closeQuestionDialog();
+      window.getSelection()?.removeAllRanges();
+      clearPending();
       await refreshQuestions();
       if (payload.page_number !== state.page) goToPage(payload.page_number);
       toast(editing ? 'Question updated.' : 'Question added.');

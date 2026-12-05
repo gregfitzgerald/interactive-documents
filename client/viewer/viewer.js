@@ -1,8 +1,10 @@
 // Student viewer. A student reads one page at a time; the questions attached to
 // a page sit under it, and its required questions must be answered before the
-// next page opens.
+// next page opens. A required question anchored to a spot on the page also
+// holds back the rest of that page until it is answered.
 
 import { loadPdf, createPageRenderer, onResizeEnd } from '/shared/pdf.js';
+import { anchorBottom, drawAnchors, setActiveAnchor, flash, excerpt } from '/shared/anchors.js';
 
 const $ = id => document.getElementById(id);
 
@@ -25,6 +27,11 @@ const el = {
   prevButtons: [$('btn-prev'), $('btn-prev-bottom')],
   nextButtons: [$('btn-next'), $('btn-next-bottom')],
   canvas: $('pdf-canvas'),
+  frame: $('page-frame'),
+  stage: $('page-stage'),
+  anchorLayer: $('anchor-layer'),
+  cutHint: $('cut-hint'),
+  veil: $('page-veil'),
   questions: $('questions'),
   gateHint: $('gate-hint'),
   complete: $('complete'),
@@ -34,14 +41,15 @@ const el = {
 const state = {
   shareToken: null,
   sessionToken: null,
-  questions: [],        // ordered by page, then position
+  questions: [],        // in reading order, as the server sends them
+  layouts: {},          // page number -> { split, top, bottom } for two-column pages
   answered: new Map(),  // question id -> { answer, is_correct, correct_answer }
   pdf: null,
   page: 1,
   totalPages: 0,
 };
 
-const renderCanvas = createPageRenderer(el.canvas);
+const renderStage = createPageRenderer(el.stage);
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 // ─── Storage ───────────────────────────────────────────────────────────────────
@@ -83,6 +91,18 @@ const questionsOn = page => state.questions.filter(q => q.page_number === page);
 const blockingOn = page => questionsOn(page).filter(q => q.is_required && !state.answered.has(q.id));
 const requiredQuestions = () => state.questions.filter(q => q.is_required);
 
+/**
+ * What the student may see on a page right now. While a required question
+ * anchored on the page is unanswered (the `blocker`), the page is held back
+ * after its anchor and the questions that come later in reading order wait.
+ */
+function pageView(page) {
+  const all = questionsOn(page);
+  const at = all.findIndex(q => q.anchor && q.is_required && !state.answered.has(q.id));
+  if (at === -1) return { questions: all, blocker: null };
+  return { questions: all.slice(0, at + 1), blocker: all[at] };
+}
+
 /** The furthest page the student may open: the first one still holding them. */
 function furthestPage() {
   const blocked = state.questions.find(q => q.is_required && !state.answered.has(q.id));
@@ -113,6 +133,7 @@ async function init() {
   // A question placed past the last page could never be reached; leave it out
   // rather than block the student forever.
   state.questions = shared.questions.filter(q => q.page_number <= state.totalPages);
+  state.layouts = shared.layouts || {};
 
   document.title = shared.document.title;
   el.docTitle.textContent = shared.document.title;
@@ -194,11 +215,69 @@ function showError(message) {
 function goTo(page) {
   state.page = Math.max(1, Math.min(page, furthestPage()));
   storage.set('page', String(state.page));
-  renderCanvas(state.pdf, state.page).catch(err => console.error(err));
   el.canvas.setAttribute('aria-label', `Page ${state.page} of the document`);
   renderQuestions();
   updateChrome();
+  drawPage();
   window.scrollTo(0, 0);
+}
+
+async function drawPage() {
+  try {
+    await renderStage(state.pdf, state.page);
+  } catch (err) {
+    console.error(err);
+  }
+  applyCut(); // the stage may have a new height
+}
+
+/**
+ * Hides what comes after an unanswered required anchored question.
+ *
+ * On a single-column page that is everything below the anchor. On a
+ * two-column page it follows the reading order: a question in the left column
+ * hides the rest of that column and all of the right one; a question in the
+ * right column leaves the left column readable and hides the right column
+ * from the anchor down.
+ */
+function applyCut() {
+  const { blocker } = pageView(state.page);
+  const layout = state.layouts[state.page];
+  const height = el.stage.offsetHeight;
+  const pct = n => `${(n * 100).toFixed(3)}%`;
+
+  let cutAt = null;  // fraction of the page height where the page ends, or null for the whole page
+  let veilTop = null; // fraction where the cover over the right column starts, or null for none
+  if (blocker) {
+    // Leave a little room under the anchor so its last line is not shaved.
+    const below = anchorBottom(blocker.anchor) + 0.012;
+    const zone = layout ? blocker.zone : 'full';
+    if (zone === 'left') {
+      cutAt = below;
+      veilTop = layout.top;
+    } else if (zone === 'right') {
+      cutAt = layout.bottom + 0.004; // whatever follows the columns waits too
+      veilTop = below;
+    } else {
+      cutAt = below;
+    }
+  }
+
+  const visible = cutAt === null ? height : Math.ceil(cutAt * height);
+  const isCut = visible < height;
+  el.frame.style.maxHeight = isCut ? `${visible}px` : '';
+  el.frame.classList.toggle('is-cut', isCut);
+
+  el.veil.classList.toggle('hidden', veilTop === null);
+  if (veilTop !== null) Object.assign(el.veil.style, { left: pct(layout.split), top: pct(veilTop) });
+
+  const held = isCut || veilTop !== null;
+  el.cutHint.classList.toggle('hidden', !held);
+  if (held) {
+    const number = state.questions.indexOf(blocker) + 1;
+    el.cutHint.textContent = `The page continues after you answer question ${number}.`;
+    el.veil.textContent = `Continues after question ${number}`;
+  }
 }
 
 el.prevButtons.forEach(b => b.addEventListener('click', () => goTo(state.page - 1)));
@@ -213,7 +292,7 @@ document.addEventListener('keydown', (e) => {
 
 onResizeEnd(() => {
   if (state.pdf && !el.app.classList.contains('hidden')) {
-    renderCanvas(state.pdf, state.page).catch(err => console.error(err));
+    drawPage();
   }
 });
 
@@ -225,7 +304,9 @@ function updateChrome() {
   el.prevButtons.forEach(b => { b.disabled = state.page <= 1; });
   el.nextButtons.forEach(b => { b.disabled = onLastPage || blocking.length > 0; });
 
-  el.gateHint.classList.toggle('hidden', blocking.length === 0);
+  // While part of the page is held back, the note under the page says what to do.
+  const allShown = pageView(state.page).questions.length === questionsOn(state.page).length;
+  el.gateHint.classList.toggle('hidden', blocking.length === 0 || !allShown);
   if (blocking.length > 0) {
     const what = blocking.length === 1 ? 'the required question' : `the ${blocking.length} required questions`;
     el.gateHint.textContent = onLastPage
@@ -274,7 +355,34 @@ function node(tag, className, text) {
 }
 
 function renderQuestions() {
-  el.questions.replaceChildren(...questionsOn(state.page).map(buildQuestionCard));
+  const { questions } = pageView(state.page);
+  el.questions.replaceChildren(...questions.map(buildQuestionCard));
+
+  drawAnchors(
+    el.anchorLayer,
+    questions.filter(q => q.anchor).map(q => ({
+      id: q.id,
+      label: String(state.questions.indexOf(q) + 1),
+      anchor: q.anchor,
+      className: state.answered.has(q.id) ? 'is-done' : '',
+    })),
+    id => {
+      const card = el.questions.querySelector(`[data-question-id="${id}"]`);
+      if (card) flash(card);
+    },
+  );
+  applyCut();
+}
+
+/** After an answer: show what it unlocked and bring the new part of the page into view. */
+function revealAfterAnswer() {
+  const before = el.frame.classList.contains('is-cut') ? el.frame.offsetHeight : null;
+  renderQuestions();
+  updateChrome();
+  if (before !== null && el.frame.offsetHeight > before) {
+    const top = el.frame.getBoundingClientRect().top + window.scrollY + before - 120;
+    window.scrollTo({ top, behavior: 'smooth' });
+  }
 }
 
 function buildQuestionCard(q) {
@@ -292,7 +400,14 @@ function buildQuestionCard(q) {
 
   const text = node('p', 'q-text', q.question_text);
   text.id = `q-text-${q.id}`;
-  card.append(head, text);
+  card.append(head);
+  if (q.anchor) {
+    if (q.anchor.quote) card.append(node('p', 'q-quote', excerpt(q.anchor.quote, 160)));
+    card.addEventListener('pointerenter', () => setActiveAnchor(el.anchorLayer, q.id));
+    card.addEventListener('pointerleave', () => setActiveAnchor(el.anchorLayer, null));
+    card.addEventListener('focusin', () => setActiveAnchor(el.anchorLayer, q.id));
+  }
+  card.append(text);
 
   const form = node('form', 'q-form');
   form.noValidate = true;
@@ -366,8 +481,7 @@ function buildQuestionCard(q) {
         answer,
       });
       state.answered.set(q.id, recorded);
-      card.replaceWith(buildQuestionCard(q));
-      updateChrome();
+      revealAfterAnswer();
     } catch (err) {
       submit.disabled = false;
       error.textContent = err.status === 404

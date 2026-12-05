@@ -9,22 +9,26 @@ const express = require('express');
 const db = require('../db');
 const { requireAuth } = require('../auth');
 const { isoTime, parseCorrectAnswer, parseAnswer } = require('../serialize');
+const { layoutsFor, inReadingOrder } = require('../layout');
 
 const router = express.Router({ mergeParams: true });
 
 const pct = (part, whole) => (whole > 0 ? Math.round((part / whole) * 1000) / 10 : 0);
 
-router.get('/', requireAuth, (req, res) => {
+router.get('/', requireAuth, (req, res, next) => analytics(req, res).catch(next));
+
+async function analytics(req, res) {
   const docId = Number(req.params.id);
   if (!Number.isInteger(docId)) return res.status(400).json({ error: 'Invalid document id' });
 
-  const doc = db.prepare('SELECT id, title FROM documents WHERE id = ? AND educator_id = ?')
+  const doc = db.prepare('SELECT id, title, filename, columns FROM documents WHERE id = ? AND educator_id = ?')
     .get(docId, req.educator.id);
   if (!doc) return res.status(404).json({ error: 'Document not found' });
 
-  const questions = db.prepare(
+  // Same order the students meet them in.
+  const questions = inReadingOrder(db.prepare(
     'SELECT * FROM questions WHERE document_id = ? ORDER BY page_number, position, id'
-  ).all(docId);
+  ).all(docId), await layoutsFor(doc));
 
   const sessions = db.prepare(
     'SELECT * FROM student_sessions WHERE document_id = ? ORDER BY started_at, id'
@@ -144,6 +148,6 @@ router.get('/', requireAuth, (req, res) => {
     questions: questionStats,
     students,
   });
-});
+}
 
 module.exports = router;

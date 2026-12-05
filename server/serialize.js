@@ -14,6 +14,7 @@ function serializeDocument(doc) {
     id: doc.id,
     title: doc.title,
     share_token: doc.share_token,
+    columns: doc.columns,
     created_at: isoTime(doc.created_at),
     ...(doc.question_count !== undefined && { question_count: doc.question_count }),
     ...(doc.session_count !== undefined && { session_count: doc.session_count }),
@@ -41,6 +42,9 @@ function serializeQuestion(q) {
     options: q.options ? JSON.parse(q.options) : null,
     correct_answer: parseCorrectAnswer(q),
     is_required: Boolean(q.is_required),
+    anchor: q.anchor ? JSON.parse(q.anchor) : null,
+    // Set by layout.inReadingOrder: which column an anchored question sits in.
+    ...(q.zone && { zone: q.zone }),
     ...(q.response_count !== undefined && { response_count: q.response_count }),
   };
 }

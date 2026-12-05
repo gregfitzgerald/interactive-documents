@@ -423,6 +423,187 @@ test('changing the answer key regrades recorded answers', async () => {
 
 // ─── Pages ─────────────────────────────────────────────────────────────────────
 
+// ─── Anchors, page text, bulk import ───────────────────────────────────────────
+
+const SAMPLE_PDF = fs.readFileSync(path.join(__dirname, '..', 'docs', 'sample-reading.pdf'));
+
+test('page text is available to the owner only', async () => {
+  const a = await newEducator();
+  const b = await newEducator();
+  const doc = (await upload(a.token, 'Retrieval Practice', SAMPLE_PDF)).data;
+
+  const all = await call('GET', `/api/documents/${doc.id}/text`, { token: a.token });
+  assert.equal(all.status, 200);
+  assert.equal(all.data.page_count, 3);
+  assert.equal(all.data.pages.length, 3);
+  assert.match(all.data.pages[0].text, /familiarity and knowledge are different things/);
+
+  const one = await call('GET', `/api/documents/${doc.id}/text?page=2`, { token: a.token });
+  assert.deepEqual(one.data.pages.map(p => p.page_number), [2]);
+
+  assert.equal((await call('GET', `/api/documents/${doc.id}/text?page=9`, { token: a.token })).status, 400);
+  assert.equal((await call('GET', `/api/documents/${doc.id}/text`, { token: b.token })).status, 404);
+
+  const broken = (await upload(a.token)).data;
+  assert.equal((await call('GET', `/api/documents/${broken.id}/text`, { token: a.token })).status, 422);
+});
+
+test('a question can be anchored by rects or by quoting the page', async () => {
+  const { token } = await newEducator();
+  const doc = (await upload(token, 'Retrieval Practice', SAMPLE_PDF)).data;
+  const url = `/api/documents/${doc.id}/questions`;
+
+  // A drawn box
+  const boxed = await call('POST', url, { token, body: mcQuestion({ anchor: { rects: [{ x: 0.1, y: 0.2, w: 0.5, h: 0.1 }] } }) });
+  assert.equal(boxed.status, 201);
+  assert.deepEqual(boxed.data.anchor, { rects: [{ x: 0.1, y: 0.2, w: 0.5, h: 0.1 }] });
+
+  // A quote: case, spacing, and line breaks do not matter; the server finds the rects.
+  const quoted = await call('POST', url, {
+    token,
+    body: mcQuestion({ anchor: { quote: 'RECOGNIZING a sentence   when it is in front of you is easy.' } }),
+  });
+  assert.equal(quoted.status, 201);
+  assert.equal(quoted.data.anchor.rects.length, 2, 'the quote spans two lines');
+  for (const r of quoted.data.anchor.rects) {
+    assert.ok(r.x >= 0 && r.y >= 0 && r.x + r.w <= 1 && r.y + r.h <= 1);
+  }
+  assert.match(quoted.data.anchor.quote, /^RECOGNIZING a sentence when it is/);
+
+  // Students receive the anchor too.
+  const shared = await call('GET', `/api/documents/share/${doc.share_token}`);
+  assert.deepEqual(shared.data.questions[1].anchor, quoted.data.anchor);
+
+  // Rejections
+  const bad = async anchor => {
+    const res = await call('POST', url, { token, body: mcQuestion({ anchor }) });
+    assert.equal(res.status, 400, JSON.stringify(anchor));
+    return res.data.error;
+  };
+  assert.match(await bad({ quote: 'words that are not in the reading' }), /not found on page 1/);
+  assert.match(await bad({ quote: 'familiarity', occurrence: 40 }), /not found/);
+  await bad({ rects: [] });
+  await bad({ rects: [{ x: 0.5, y: 0.5, w: 0.8, h: 0.1 }] });
+  await bad({ rects: [{ x: 0.1, y: 0.1, w: 0, h: 0.1 }] });
+  await bad({});
+  await bad('page top');
+
+  // Moving a question to another page drops its anchor unless a new one comes with it.
+  const moved = await call('PUT', `/api/questions/${quoted.data.id}`, { token, body: { page_number: 2 } });
+  assert.equal(moved.data.anchor, null);
+  const kept = await call('PUT', `/api/questions/${boxed.data.id}`, { token, body: { question_text: 'Reworded?' } });
+  assert.deepEqual(kept.data.anchor, boxed.data.anchor);
+  const cleared = await call('PUT', `/api/questions/${boxed.data.id}`, { token, body: { anchor: null } });
+  assert.equal(cleared.data.anchor, null);
+
+  // A PDF whose text cannot be read still accepts rects, but not quotes.
+  const broken = (await upload(token)).data;
+  const brokenUrl = `/api/documents/${broken.id}/questions`;
+  assert.equal((await call('POST', brokenUrl, { token, body: mcQuestion({ anchor: { rects: [{ x: 0, y: 0, w: 1, h: 0.2 }] } }) })).status, 201);
+  const unreadable = await call('POST', brokenUrl, { token, body: mcQuestion({ anchor: { quote: 'anything' } }) });
+  assert.equal(unreadable.status, 400);
+  assert.match(unreadable.data.error, /could not be read/);
+});
+
+test('bulk import is all or nothing', async () => {
+  const { token } = await newEducator();
+  const doc = (await upload(token, 'Retrieval Practice', SAMPLE_PDF)).data;
+  const url = `/api/documents/${doc.id}/questions/import`;
+
+  const good = [
+    mcQuestion({ anchor: { quote: 'familiarity and knowledge are different things' } }),
+    { page_number: 1, question_type: 'open_text', question_text: 'Summarize this page.', is_required: false },
+    mcQuestion({ page_number: 2 }),
+  ];
+
+  // One bad question blocks the whole batch and is reported by index.
+  const mixed = await call('POST', url, { token, body: { questions: [...good, mcQuestion({ page_number: 7 }), mcQuestion({ options: ['only one'] })] } });
+  assert.equal(mixed.status, 400);
+  assert.deepEqual(mixed.data.errors.map(e => e.index), [3, 4]);
+  assert.match(mixed.data.errors[0].error, /past the last page \(3\)/);
+  assert.equal((await call('GET', `/api/documents/${doc.id}`, { token })).data.questions.length, 0);
+
+  const dry = await call('POST', url, { token, body: { questions: good, dry_run: true } });
+  assert.deepEqual(dry.data, { valid: true, count: 3 });
+  assert.equal((await call('GET', `/api/documents/${doc.id}`, { token })).data.questions.length, 0);
+
+  const done = await call('POST', url, { token, body: { questions: good } });
+  assert.equal(done.status, 201);
+  assert.equal(done.data.created, 3);
+  assert.deepEqual(done.data.questions.map(q => [q.page_number, q.position]), [[1, 1], [1, 2], [2, 1]]);
+  assert.ok(done.data.questions[0].anchor.rects.length >= 1);
+
+  // Appending continues the numbering; replace starts over.
+  const more = await call('POST', url, { token, body: { questions: [mcQuestion()] } });
+  assert.equal(more.data.questions[0].position, 3);
+  const replaced = await call('POST', url, { token, body: { questions: [mcQuestion()], replace: true } });
+  assert.equal(replaced.data.questions[0].position, 1);
+  assert.equal((await call('GET', `/api/documents/${doc.id}`, { token })).data.questions.length, 1);
+
+  assert.equal((await call('POST', url, { token, body: { questions: [] } })).status, 400);
+  assert.equal((await call('POST', url, { token, body: {} })).status, 400);
+  const other = await newEducator();
+  assert.equal((await call('POST', url, { token: other.token, body: { questions: good } })).status, 404);
+});
+
+test('two-column pages: detection, reading order, and the columns setting', async () => {
+  const { token } = await newEducator();
+  const twoCol = fs.readFileSync(path.join(__dirname, 'fixtures', 'two-column.pdf'));
+  const doc = (await upload(token, 'Spacing Effect', twoCol)).data;
+  assert.equal(doc.columns, 'auto');
+
+  // Created out of reading order on purpose: right column, footer, left column, title, whole page.
+  const anchors = [
+    { quote: 'In classroom studies, the advantage of spacing grows' },   // right column, near the top
+    { quote: 'Sample article, page 1.' },                                 // footer
+    { quote: 'A second explanation points to context.' },                 // left column, lower down
+    { quote: 'The Spacing Effect in Study and Teaching' },                // title, above the columns
+    null,                                                                 // whole page
+  ];
+  for (const [i, anchor] of anchors.entries()) {
+    const res = await call('POST', `/api/documents/${doc.id}/questions`, {
+      token, body: mcQuestion({ question_text: `Q${i}`, ...(anchor && { anchor }) }),
+    });
+    assert.equal(res.status, 201, JSON.stringify(res.data));
+  }
+
+  const read = async () => (await call('GET', `/api/documents/${doc.id}`, { token })).data;
+  let data = await read();
+  const layout = data.layouts[1];
+  assert.ok(layout.split > 0.45 && layout.split < 0.55, JSON.stringify(layout));
+  assert.ok(layout.top > 0.1 && layout.top < 0.3, 'the title and abstract sit above the columns');
+  assert.ok(layout.bottom > 0.8 && layout.bottom < 1, 'the footer sits below them');
+  assert.ok(data.layouts[2], 'page 2 is two-column as well');
+  // Title, then the left column, then the right column, then the footer, then the whole-page question.
+  assert.deepEqual(data.questions.map(q => q.question_text), ['Q3', 'Q2', 'Q0', 'Q1', 'Q4']);
+  assert.deepEqual(data.questions.map(q => q.zone), ['full', 'left', 'right', 'full', undefined]);
+
+  // Students and analytics get the same order.
+  const shared = (await call('GET', `/api/documents/share/${doc.share_token}`)).data;
+  assert.deepEqual(shared.questions.map(q => q.question_text), ['Q3', 'Q2', 'Q0', 'Q1', 'Q4']);
+  assert.deepEqual(shared.layouts, data.layouts);
+  const stats = (await call('GET', `/api/documents/${doc.id}/analytics`, { token })).data;
+  assert.deepEqual(stats.questions.map(q => q.question_text), ['Q3', 'Q2', 'Q0', 'Q1', 'Q4']);
+
+  // Forced single column: plain top-to-bottom order and no layouts.
+  const one = await call('PUT', `/api/documents/${doc.id}`, { token, body: { columns: 'one' } });
+  assert.equal(one.status, 200);
+  assert.equal(one.data.columns, 'one');
+  assert.equal(one.data.title, 'Spacing Effect', 'the title is untouched');
+  data = await read();
+  assert.deepEqual(data.layouts, {});
+  assert.deepEqual(data.questions.map(q => q.question_text), ['Q3', 'Q0', 'Q2', 'Q1', 'Q4']);
+  assert.ok(data.questions.slice(0, 4).every(q => q.zone === 'full'));
+
+  assert.equal((await call('PUT', `/api/documents/${doc.id}`, { token, body: { columns: 'three' } })).status, 400);
+
+  // A single-column reading has no layouts unless two columns are forced.
+  const plain = (await upload(token, 'Retrieval Practice', SAMPLE_PDF)).data;
+  assert.deepEqual((await call('GET', `/api/documents/${plain.id}`, { token })).data.layouts, {});
+  await call('PUT', `/api/documents/${plain.id}`, { token, body: { columns: 'two' } });
+  assert.deepEqual((await call('GET', `/api/documents/${plain.id}`, { token })).data.layouts[1], { split: 0.5, top: 0, bottom: 1 });
+});
+
 test('pages and vendored PDF.js are served', async () => {
   for (const url of ['/editor/', '/view/anything', '/vendor/pdfjs/build/pdf.min.mjs', '/vendor/pdfjs/build/pdf.worker.min.mjs']) {
     const res = await fetch(base + url);
